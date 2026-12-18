@@ -5,9 +5,15 @@ It's a static web app with no server or build step, and it can be installed on a
 
 ## What's in it
 
-- **Overview**: a written briefing (headline, avalanche and alert summary, NWS forecasters' key messages) beside a
-  hillshade map. Areas are shaded by forecast snow, % of median, or avalanche danger (real zone outlines).
-  The area table expands to each area's stations; all 177 stations are also in a sortable table.
+- **Overview**: a written briefing for both the mountains and the valleys (headline, valley snow and
+  snow level, avalanche and alert summary, NWS forecasters' key messages) beside a map. The map opens on
+  NOAA's modeled snow depth (snow cover everywhere, valleys included) and can switch to forecast snow,
+  season vs. normal, or avalanche danger. Towns, passes & ski areas, and SNOTEL sites are separate layers.
+  The area table expands to every place in an area; all SNOTEL stations are also in a sortable table.
+- **Place pages** (63 towns, 29 passes and ski areas): forecast and avalanche rating everywhere. Towns
+  with a nearby NWS / co-op observer also get snow on the ground, season snowfall vs. the 1991–2020
+  normal, the season curve and "this date, every year" with El Niño / La Niña. Passes and ski areas
+  show NOAA modeled depth and the nearest SNOTEL sites.
 - **Station page**: current numbers, rank for the date, median peak, pace versus median, the 6-hour NWS
   snowfall forecast plus a daily table, the avalanche rating, the season curve with median, the typical
   range and up to 4 comparison winters, and "this date, every year" bars.

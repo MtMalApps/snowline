@@ -25,6 +25,12 @@ ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"   # NOAA Oc
 USER_AGENT = "snow-dashboard (personal, non-commercial)"
 ROOT = Path(__file__).resolve().parent.parent
 STATIONS = ROOT / "data" / "stations.json"
+PLACES = ROOT / "data" / "places.json"
+ACIS = "https://data.rcc-acis.org"
+NOHRSC = "https://mapservices.weather.noaa.gov/raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer"
+NORMAL_YEARS = (1991, 2020)    # valley snowfall normals = median of these seasons
+MIN_NORMAL_YEARS = 15
+ACIS_MAX_MISSING = 20          # season-to-date snowfall still counts with this many missing days
 OUT = ROOT / "data" / "current.json"
 
 SNOTEL_CHUNK = 20          # stations per AWDB request (big requests get slow)
@@ -347,6 +353,106 @@ def fetch_discussions(stations):
     return [r for r in res if r]
 
 
+# ---------------------------------------------------------------- valley observers (NOAA ACIS)
+def acis_num(v):
+    """ACIS values: number, 'T' trace, 'M' missing, 'S' subsequent, suffix 'A' accumulated."""
+    if v in (None, "M", "S", ""):
+        return None
+    if v == "T":
+        return 0.0
+    try:
+        return float(str(v).rstrip("AS"))
+    except ValueError:
+        return None
+
+
+def acis_post(path, body):
+    try:
+        req = urllib.request.Request(f"{ACIS}/{path}", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except Exception as e:
+        print(f"  FAILED ACIS {path} {body.get('uid')}: {e}")
+        return None
+
+
+def median(vals):
+    v = sorted(vals)
+    if not v:
+        return None
+    k = (len(v) - 1) / 2
+    return (v[int(k)] + v[int(k + 0.5)]) / 2
+
+
+def fetch_valley_one(p):
+    """Snow on the ground, recent snowfall, and season-to-date snowfall vs. 1991-2020 normal."""
+    uid = p["obs"]["uid"]
+    today = date.today()
+    d = acis_post("StnData", {"uid": uid, "sdate": (today - timedelta(days=14)).isoformat(),
+                              "edate": today.isoformat(), "elems": "snow,snwd"})
+    rows = (d or {}).get("data") or []
+    rows = [(r[0], acis_num(r[1]), acis_num(r[2])) for r in rows]
+    have = [r for r in rows if r[1] is not None or r[2] is not None]
+    if not have:
+        return None
+    last = have[-1][0]
+    last_i = [r[0] for r in rows].index(last)
+    week = [r[1] for r in rows[max(0, last_i - 6):last_i + 1]]
+    out = {"date": last, "depth": have[-1][2], "snow24": have[-1][1],
+           "snow7": r1(sum(v for v in week if v is not None)) if any(v is not None for v in week) else None,
+           "recent": [[r[0], r[1], r[2]] for r in rows[-8:]]}
+    # the same calendar date every year: season-to-date snowfall (since Oct 1) and depth
+    y = acis_post("StnData", {"uid": uid, "sdate": f"1950{last[4:]}", "edate": last,
+                              "elems": [{"name": "snow", "interval": [1, 0, 0], "duration": "std",
+                                         "season_start": "10-01", "reduce": "sum", "maxmissing": ACIS_MAX_MISSING},
+                                        {"name": "snwd", "interval": [1, 0, 0]}]})
+    years = {}
+    for r in (y or {}).get("data") or []:
+        yr, mo = int(r[0][:4]), int(r[0][5:7])
+        wy = yr + 1 if mo >= 10 else yr
+        years[wy] = [acis_num(r[1]), acis_num(r[2])]
+    cur_wy = int(last[:4]) + (1 if int(last[5:7]) >= 10 else 0)
+    season = years.get(cur_wy, [None, None])[0]
+    norm = [v[0] for wy, v in years.items() if NORMAL_YEARS[0] <= wy <= NORMAL_YEARS[1] and v[0] is not None]
+    normd = [v[1] for wy, v in years.items() if NORMAL_YEARS[0] <= wy <= NORMAL_YEARS[1] and v[1] is not None]
+    out["season"] = season
+    out["seasonNormal"] = r1(median(norm)) if len(norm) >= MIN_NORMAL_YEARS else None
+    out["depthNormal"] = median(normd) if len(normd) >= MIN_NORMAL_YEARS else None
+    out["normalYears"] = len(norm)
+    return out
+
+
+def fetch_valley(places):
+    towns = [p for p in places if p.get("obs")]
+    with ThreadPoolExecutor(WORKERS) as ex:
+        res = list(ex.map(fetch_valley_one, towns))
+    return {p["id"]: r for p, r in zip(towns, res) if r}
+
+
+# ---------------------------------------------------------------- modeled snow (NOAA NOHRSC)
+def fetch_modeled_one(p):
+    url = (f"{NOHRSC}/identify?geometry={p['lon']},{p['lat']}&geometryType=esriGeometryPoint&sr=4326"
+           f"&layers=all:3,7&tolerance=1&mapExtent={p['lon'] - 0.5},{p['lat'] - 0.5},{p['lon'] + 0.5},{p['lat'] + 0.5}"
+           f"&imageDisplay=400,400,96&returnGeometry=false&f=json")
+    data = get_json(url, tries=2)
+    vals = {}
+    for r in (data or {}).get("results", []):
+        try:
+            vals[r["layerId"]] = float(r["attributes"]["Service Pixel Value"])
+        except (KeyError, ValueError):
+            pass
+    if 3 not in vals:
+        return None
+    return {"depth": round(vals[3] * 39.37), "swe": r1(vals.get(7, 0) / MM_PER_IN)}   # m -> in, mm -> in
+
+
+def fetch_modeled(places):
+    with ThreadPoolExecutor(WORKERS) as ex:
+        res = list(ex.map(fetch_modeled_one, places))
+    return {p["id"]: r for p, r in zip(places, res) if r}
+
+
 # ---------------------------------------------------------------- El Nino / La Nina
 def enso_strength(v):
     a = abs(v)
@@ -392,12 +498,15 @@ def main():
     t0 = time.time()
     cfg = json.loads(STATIONS.read_text(encoding="utf-8"))
     stations = cfg["stations"]
+    places = json.loads(PLACES.read_text(encoding="utf-8"))["places"] if PLACES.exists() else []
 
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(8) as ex:
         f_snotel = ex.submit(fetch_snotel, stations)
-        f_fc = ex.submit(fetch_forecasts, stations)
-        f_avy = ex.submit(fetch_avalanche, stations)
-        f_alerts = ex.submit(fetch_alerts, stations)
+        f_fc = ex.submit(fetch_forecasts, stations + places)
+        f_avy = ex.submit(fetch_avalanche, stations + places)
+        f_alerts = ex.submit(fetch_alerts, stations + places)
+        f_valley = ex.submit(fetch_valley, places)
+        f_model = ex.submit(fetch_modeled, places)
         f_disc = ex.submit(fetch_discussions, stations)
         f_enso = ex.submit(fetch_enso)
         snotel, forecasts, (zones, station_zone), alerts, discussions = (
@@ -412,8 +521,10 @@ def main():
         "alerts": alerts,
         "discussions": discussions,
         "enso": f_enso.result(),
+        "valley": f_valley.result(),
+        "modeled": f_model.result(),
     }
-    print(f"enso winters {len(out['enso'])}")
+    print(f"enso winters {len(out['enso'])}  valley obs {len(out['valley'])}  modeled {len(out['modeled'])}")
     OUT.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     print(f"snotel {len(snotel)}  grids {len(forecasts)}  avy zones {len(zones)}  alerts {len(alerts)}"
           f"  discussions {len(discussions)}  -> {OUT.name} {OUT.stat().st_size // 1024} KB in {time.time() - t0:.0f}s")

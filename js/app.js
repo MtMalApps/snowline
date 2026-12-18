@@ -1,7 +1,7 @@
 // Snowline — app shell, router, overview + station views.
-import { html, raw, esc, $, $$, fmt, fmtIn, signed, ordinal, fmtDate, dow, ago, store, transition,
+import { html, raw, esc, $, $$, fmt, fmtIn, signed, ordinal, fmtDate, dow, ago, store, transition, iso,
   wyLabel, wyIndex, WY_DAYS, seasonLabel, seasonShort } from "./util.js";
-import { loadOverview, loadHistory, loadGrid, favorites, nrcsReportUrl, nwsPointUrl, nwsWinterUrl, nwsDiscussionUrl } from "./data.js";
+import { loadOverview, loadHistory, loadTownHistory, loadGrid, favorites, nrcsReportUrl, nwsPointUrl, nwsWinterUrl, nwsDiscussionUrl } from "./data.js";
 import { seasonChart, yearBars, forecastBars, ensoLabel } from "./charts.js";
 
 // ---------------------------------------------------------------- constants
@@ -20,7 +20,8 @@ const state = {
   selArea: null,                          // area expanded in the briefing / highlighted on the map
   overviewScroll: null,
   tableSort: { key: "s72", dir: -1 },
-  mapMetric: store.get("mapMetric", "s72"),
+  mapMetric: store.get("mapMetric", "depth"),
+  layers: { town: true, peak: true, snotel: true, ...store.get("mapLayers", {}) },
   compare: {},                            // stationId -> [wy,...]
   metric: "swe",
 };
@@ -73,9 +74,10 @@ async function refresh(userAsked) {
 }
 
 function route() {
-  const m = location.hash.match(/^#\/s\/(.+)$/);
-  if ($("#view").dataset.page === "overview" && m) state.overviewScroll = { brief: $("#brief")?.scrollTop ?? 0, page: scrollY };
+  const m = location.hash.match(/^#\/s\/(.+)$/), mp = location.hash.match(/^#\/p\/(.+)$/);
+  if ($("#view").dataset.page === "overview" && (m || mp)) state.overviewScroll = { brief: $("#brief")?.scrollTop ?? 0, page: scrollY };
   if (m) renderStation(decodeURIComponent(m[1]));
+  else if (mp) renderPlace(decodeURIComponent(mp[1]));
   else renderOverview();
 }
 
@@ -97,59 +99,110 @@ const binIdx = (v, edges) => edges.findIndex((t) => v < t);
 const pctIdx = (p) => p < 70 ? 0 : p < 90 ? 1 : p <= 110 ? 2 : p <= 130 ? 3 : 4;
 const pctColor = (p) => p == null ? "var(--line)" : `var(--div-${pctIdx(p)})`;
 
+const KIND = { town: "Town", pass: "Mountain pass", ski: "Ski area" };
+const NOHRSC = "https://mapservices.weather.noaa.gov/raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer";
+const NOHRSC_DEPTH_LAYER = 3;
+const WEB_MERC = 20037508.342789244;
+const placeDepth = (p) => p.ob?.depth != null ? p.ob.depth : p.model?.depth ?? null;
+
 const MAP_METRICS = {
+  depth: { label: "Snow on ground", short: "On ground", neutral: true,
+    station: (s) => s.sn.depth, place: placeDepth, area: () => null,
+    color: () => "#ffffff",
+    fmtv: (v) => v == null ? "—" : `${fmt(v, 0)}″` },
   s72: { label: "Snow 72 h", short: "72 h",
-    station: (s) => s.fc?.s72, area: (a) => a.s72max,
+    station: (s) => s.fc?.s72, place: (p) => p.fc?.s72, area: (a) => a.s72max,
     color: (v) => v == null ? "#9aa3ad" : SEQ[binIdx(v, [0.5, 2, 4, 8, 12, 18, Infinity])],
     fmtv: (v) => v == null ? "—" : `${fmt(v, 0)}″`,
     legend: () => [["< ½″", SEQ[0]], ["½–2″", SEQ[1]], ["2–4″", SEQ[2]], ["4–8″", SEQ[3]], ["8–12″", SEQ[4]], ["12–18″", SEQ[5]], ["18″ +", SEQ[6]]] },
   s7: { label: "Snow 7 days", short: "7 d",
-    station: (s) => s.fc?.s7, area: (a) => a.s7max,
+    station: (s) => s.fc?.s7, place: (p) => p.fc?.s7, area: (a) => a.s7max,
     color: (v) => v == null ? "#9aa3ad" : SEQ[binIdx(v, [1, 3, 6, 12, 18, 30, Infinity])],
     fmtv: (v) => v == null ? "—" : `${fmt(v, 0)}″`,
     legend: () => [["< 1″", SEQ[0]], ["1–3″", SEQ[1]], ["3–6″", SEQ[2]], ["6–12″", SEQ[3]], ["12–18″", SEQ[4]], ["18–30″", SEQ[5]], ["30″ +", SEQ[6]]] },
-  pct: { label: "% of median", short: "% med",
-    station: (s) => s.pct, area: (a) => a.pct,
+  pct: { label: "Season vs normal", short: "Season",
+    station: (s) => s.pct, place: (p) => p.seasonPct, area: (a) => a.pct,
     color: (v) => v == null ? "#9aa3ad" : DIV[isDark() ? "dark" : "light"][pctIdx(v)],
     fmtv: (v) => v == null ? "—" : `${v}%`,
     legend: () => { const d = DIV[isDark() ? "dark" : "light"]; return [["< 70%", d[0]], ["70–89%", d[1]], ["90–110%", d[2]], ["111–130%", d[3]], ["> 130%", d[4]]]; } },
   avy: { label: "Avalanche", short: "Avy",
-    station: (s) => s.zone?.level > 0 ? s.zone.level : null, area: (a) => a.avy || null,
+    station: (s) => s.zone?.level > 0 ? s.zone.level : null, place: (p) => p.zone?.level > 0 ? p.zone.level : null, area: (a) => a.avy || null,
     color: (v) => v > 0 ? DANGER_COLORS[v] : "#9aa3ad",
     fmtv: (v) => v > 0 ? DANGER_NAMES[v] : "—",
     legend: () => Object.entries(DANGER_NAMES).map(([k, n]) => [`${k} ${n}`, DANGER_COLORS[k]]) },
 };
+const VALLEY_MAX_FT = 6500;   // towns above this (e.g. Cooke City) are left out of "valley" summaries
+const townElev = (p) => p.elev || p.fc?.elevFt || 0;
+const isValley = (p) => p.kind === "town" && townElev(p) < VALLEY_MAX_FT;
+const LAYERS = [["town", "Towns"], ["peak", "Passes & ski areas"], ["snotel", "SNOTEL"]];
+const layerOf = (x) => !x.kind ? "snotel" : x.kind === "town" ? "town" : "peak";
+const medianOf = (arr) => { const a = arr.filter((v) => v != null).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
+const range = (arr) => { const a = arr.filter((v) => v != null); return a.length ? [Math.min(...a), Math.max(...a)] : null; };
+const byS72 = (x, y) => (y.fc?.s72 ?? -1) - (x.fc?.s72 ?? -1);
 
 function areaStats() {
   return state.data.areas.map((a) => {
     const st = state.data.stations.filter((s) => s.area === a.id);
-    const pcts = st.map((s) => s.pct).filter((p) => p != null).sort((x, y) => x - y);
-    const s72 = st.map((s) => s.fc?.s72).filter((v) => v != null);
-    const s7 = st.map((s) => s.fc?.s7).filter((v) => v != null);
-    const top = [...st].sort((x, y) => (y.fc?.s72 ?? -1) - (x.fc?.s72 ?? -1))[0];
-    return { ...a, stations: st, pct: pcts.length ? pcts[Math.floor(pcts.length / 2)] : null,
-      s72min: s72.length ? Math.min(...s72) : null, s72max: s72.length ? Math.max(...s72) : null,
-      s7max: s7.length ? Math.max(...s7) : null, avy: st.reduce((m, s) => Math.max(m, s.zone?.level ?? 0), 0), top };
+    const pl = state.data.places.filter((p) => p.area === a.id);
+    const towns = pl.filter((p) => p.kind === "town"), peaks = pl.filter((p) => p.kind !== "town");
+    const mtn = [...st, ...peaks];
+    const m72 = range(mtn.map((x) => x.fc?.s72));
+    return { ...a, stations: st, towns, peaks, all: [...st, ...pl],
+      pct: medianOf(st.map((s) => s.pct)),
+      s72min: m72?.[0] ?? null, s72max: m72?.[1] ?? null,
+      s7max: range(mtn.map((x) => x.fc?.s7))?.[1] ?? null,
+      v72max: range(towns.map((p) => p.fc?.s72))?.[1] ?? null,
+      vdep: range(towns.map((p) => p.ob?.depth)),
+      avy: [...st, ...pl].reduce((m, x) => Math.max(m, x.zone?.level ?? 0), 0),
+      top: [...mtn].sort(byS72)[0] };
   });
 }
 
 function headline(areas) {
-  const d = state.data;
-  const pcts = d.stations.map((s) => s.pct).filter((p) => p != null).sort((a, b) => a - b);
-  const region = pcts.length ? pcts[Math.floor(pcts.length / 2)] : null;
+  const region = medianOf(state.data.stations.map((s) => s.pct));
   const ranked = [...areas].filter((a) => a.s72max != null).sort((a, b) => b.s72max - a.s72max);
   const first = ranked[0];
   let lead;
   if (!first || first.s72max < 2) {
-    lead = "A quiet stretch: little new snow is forecast anywhere in the next 72 hours.";
+    lead = "A quiet stretch in the mountains: little new snow is forecast in the next 72 hours.";
   } else {
     const others = ranked.slice(1, 3).filter((a) => a.s72max >= first.s72max * 0.55);
-    lead = `Heaviest snow in the next 72 hours: ${first.name}, up to ${fmt(first.s72max, 0)}″ at ${first.top.name}` +
+    lead = `Heaviest mountain snow in the next 72 hours: ${first.name}, up to ${fmt(first.s72max, 0)}″ at ${first.top.name}` +
       (others.length ? `, followed by ${others.map((a) => `${a.name} (${fmt(a.s72max, 0)}″)`).join(" and ")}.` : ".");
   }
   const word = region == null ? "" : region < 70 ? "well below" : region < 90 ? "below" : region <= 110 ? "near" : "above";
-  const pack = region == null ? "" : ` Snowpack is ${word} normal: the typical station is at ${region}% of median.`;
-  return lead + pack;
+  return lead + (region == null ? "" : ` Snowpack is ${word} normal: the typical SNOTEL site is at ${region}% of median.`);
+}
+
+function valleyLine() {
+  const towns = state.data.places.filter(isValley);
+  const rep = towns.filter((p) => p.ob?.depth != null);
+  const on = rep.filter((p) => p.ob.depth >= 1);
+  const tp = medianOf(towns.map((p) => p.seasonPct));
+  const parts = [rep.length ? (on.length ? `there’s snow on the ground in ${on.length} of ${rep.length} reporting towns` : `none of ${rep.length} reporting towns has snow on the ground`) : null,
+    tp != null ? `snowfall since Oct 1 is running about ${tp}% of normal` : null].filter(Boolean);
+  let s = parts.length ? `In the valleys, ${parts.join(", and ")}.` : "";
+  const fc = towns.filter((p) => p.fc?.s72 >= 1).sort(byS72);
+  if (fc.length) {
+    const more = fc.slice(1, 3);
+    s += ` Most valley snow in the next 72 hours: ${fc[0].name} ${fmt(fc[0].fc.s72, 0)}″${more.length ? `, ${more.map((p) => `${p.name} ${fmt(p.fc.s72, 0)}″`).join(", ")}` : ""}.`;
+  } else {
+    s += " Little or no valley snow is forecast in the next 72 hours.";
+  }
+  return s.trim();
+}
+
+// Lowest forecast snow level in the next 3 days, on days a town expects some snow.
+function lowestSnowLevel() {
+  let best = null;
+  for (const p of state.data.places) {
+    if (!isValley(p)) continue;
+    (p.fc?.days || []).slice(0, 3).forEach((d) => {
+      if (d.lvl != null && (d.snow ?? 0) >= 0.1 && (!best || d.lvl < best.lvl ||
+          (d.lvl === best.lvl && d.date < best.date))) best = { lvl: d.lvl, date: d.date, p, floor: d.lvl <= townElev(p) };
+    });
+  }
+  return best;
 }
 
 function renderOverview() {
@@ -166,22 +219,32 @@ function renderOverview() {
     .sort((a, b) => b[1] - a[1]);
   const now = new Date(d.generated);
   const dateline = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const nTowns = d.places.filter((p) => p.kind === "town").length;
+  const lvl = lowestSnowLevel();
 
   view.innerHTML = html`
   <div class="split">
     <div class="mapcol">
-      <div id="map" role="application" aria-label="Map of mountain areas and SNOTEL stations"></div>
-      <div class="map-ctl seg" role="group" aria-label="Map shows">
-        ${Object.entries(MAP_METRICS).map(([k, m]) => html`<button type="button" data-metric="${k}" aria-pressed="${state.mapMetric === k}">${m.label}</button>`)}
+      <div id="map" role="application" aria-label="Map of snow on the ground, towns, passes, ski areas and SNOTEL stations"></div>
+      <div class="map-ctl">
+        <div class="seg" role="group" aria-label="Map shows">
+          ${Object.entries(MAP_METRICS).map(([k, m]) => html`<button type="button" data-metric="${k}" aria-pressed="${state.mapMetric === k}">${m.label}</button>`)}
+        </div>
+        <div class="map-lyr" role="group" aria-label="Show on map">
+          ${LAYERS.map(([k, l]) => html`<button type="button" data-layer="${k}" aria-pressed="${state.layers[k]}"><svg viewBox="0 0 10 10" aria-hidden="true">${raw(MARK_SVG[k]("currentColor", "currentColor"))}</svg>${l}</button>`)}
+        </div>
       </div>
       <div class="map-legend" id="legend"></div>
     </div>
 
     <div class="brief" id="brief">
-      <div class="dateline">${dateline} · data from ${now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · ${d.stations.length} stations</div>
+      <div class="dateline">${dateline} · data from ${now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · ${nTowns} towns, ${d.places.length - nTowns} passes &amp; ski areas, ${d.stations.length} SNOTEL sites</div>
       <h1 class="headline">${headline(areas)}</h1>
+      <p class="subhead">${valleyLine()}</p>
 
       <dl class="facts">
+        <div><dt>Snow level</dt><dd>${lvl ? html`${lvl.floor ? html`<b>Snow to the valley floor</b> by ${lvl.date === iso(new Date()) ? "today" : dow(lvl.date)}, starting near ${lvl.p.name}`
+          : html`Down to <b>${lvl.lvl.toLocaleString()} ft</b> ${lvl.date === iso(new Date()) ? "today" : dow(lvl.date)} near ${lvl.p.name}`} <span class="muted">· lowest forecast for any valley town in the next 3 days</span>` : html`<span class="muted">No valley snow forecast in the next 3 days</span>`}</dd></div>
         <div><dt>Avalanche</dt><dd>${maxLvl ? html`<span class="dsq" style="--dc:${DANGER_COLORS[maxLvl]}"></span>${DANGER_NAMES[maxLvl]} in ${atMax.length} of ${rated.length} rated zones <span class="muted">(${[...new Set(atMax.map((z) => z.centerId))].join(", ")})</span>` : "No ratings issued"}</dd></div>
         <div><dt>Alerts</dt><dd>${d.alerts.length ? html`<button type="button" class="linkish" id="alerts-btn">${events.map(([e, n]) => `${e}${n > 1 ? ` ×${n}` : ""}`).join(" · ")}</button>` : "None active"}</dd></div>
       </dl>
@@ -199,17 +262,19 @@ function renderOverview() {
 
       <section class="block" aria-labelledby="h-areas">
         <div class="block-head">
-          <h2 id="h-areas" class="block-h">Mountain areas</h2>
-          <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">Find a station</span>
-            <input id="q" type="search" placeholder="Find a station" value="${state.q}" autocomplete="off"></label>
+          <h2 id="h-areas" class="block-h">Areas</h2>
+          <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">Find a town, pass, ski area or station</span>
+            <input id="q" type="search" placeholder="Find a town, pass, station" value="${state.q}" autocomplete="off"></label>
         </div>
         <div id="areas"></div>
       </section>
 
       <footer class="brief-foot">
-        <p>Snowpack: NRCS SNOTEL, medians are 1991–2020 normals. Forecast: NWS gridded forecast for the 2.5 km cell at each station.
-          Avalanche: avalanche.org and regional centers. Not an avalanche forecast; read your local center’s full forecast before entering avalanche terrain.</p>
-        <p><button type="button" class="linkish" id="all-table">All stations as a sortable table</button></p>
+        <p>Towns: snow on the ground and snowfall reported by NWS and co-op weather observers (NOAA ACIS); normals are the 1991–2020 median for the date.
+          Mountains: NRCS SNOTEL snowpack, medians are 1991–2020 normals. Map snow cover: NOAA NOHRSC daily modeled snow depth.
+          Forecasts: NWS gridded forecast for each place’s 2.5 km cell. Avalanche: avalanche.org and regional centers.
+          Not an avalanche forecast; read your local center’s full forecast before entering avalanche terrain.</p>
+        <p><button type="button" class="linkish" id="all-table">All SNOTEL stations as a sortable table</button></p>
       </footer>
     </div>
   </div>`.s;
@@ -222,54 +287,77 @@ function renderOverview() {
     $$("[data-metric]", view).forEach((x) => x.setAttribute("aria-pressed", x === b));
     renderAreas(); drawMapLayers();
   }));
+  $$("[data-layer]", view).forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.layer;
+    state.layers = { ...state.layers, [k]: !state.layers[k] }; store.set("mapLayers", state.layers);
+    b.setAttribute("aria-pressed", state.layers[k]);
+    drawMapLayers();
+  }));
   renderAreas();
   initMap();
   if (state.overviewScroll != null) $("#brief").scrollTop = state.overviewScroll.brief, scrollTo(0, state.overviewScroll.page);
 }
+
+const placeHref = (x) => x.kind ? `#/p/${encodeURIComponent(x.id)}` : `#/s/${encodeURIComponent(x.id)}`;
 
 function renderAreas() {
   const box = $("#areas");
   const met = MAP_METRICS[state.mapMetric];
   const q = state.q.trim().toLowerCase();
   const favs = favorites.all();
-  const stRow = (s) => html`
-    <tr class="st-row">
-      <td class="l"><button type="button" class="star-sm" data-fav="${s.id}" aria-pressed="${favs.has(s.id)}" aria-label="${favs.has(s.id) ? "Remove from" : "Add to"} favorites"><svg aria-hidden="true"><use href="#i-star"/></svg></button>
-        <a href="#/s/${encodeURIComponent(s.id)}">${s.name}</a> <span class="elev">${s.elev.toLocaleString()}′</span></td>
-      <td>${s.sn.depth ?? "—"}″</td>
-      <td><span class="pct-dot" style="--m:${pctColor(s.pct)}"></span>${s.pct ?? "—"}${s.pct != null ? "%" : ""}</td>
-      <td class="strong">${s.fc?.s72 == null ? "—" : fmt(s.fc.s72, 0) + "″"}</td>
-      <td>${s.fc?.s7 == null ? "—" : fmt(s.fc.s7, 0) + "″"}</td>
-      <td>${s.zone?.level > 0 ? html`<span class="dsq" style="--dc:${DANGER_COLORS[s.zone.level]}" title="${DANGER_NAMES[s.zone.level]}: ${s.zone.name}"></span>${s.zone.level}` : html`<span class="muted">–</span>`}</td>
-    </tr>`;
-  const head = html`<thead><tr><th class="l" scope="col">Area</th><th scope="col">Depth</th><th scope="col">Snowpack</th>
-    <th scope="col">72 h</th><th scope="col">7 d</th><th scope="col">Avy</th></tr></thead>`;
+  const dash = html`<span class="muted">–</span>`;
+  const inch = (v) => v == null ? dash : `${fmt(v, 0)}″`;
+  const avyCell = (z) => z?.level > 0 ? html`<span class="dsq" style="--dc:${DANGER_COLORS[z.level]}" title="${DANGER_NAMES[z.level]}: ${z.name}"></span>${z.level}` : dash;
+  const pctCell = (p, what) => p == null ? dash : html`<span class="pct-dot" style="--m:${pctColor(p)}"></span><span title="${what}">${p}%</span>`;
+  const name = (x, extra) => html`<td class="l"><button type="button" class="star-sm" data-fav="${x.id}" aria-pressed="${favs.has(x.id)}" aria-label="${favs.has(x.id) ? "Remove from" : "Add to"} favorites"><svg aria-hidden="true"><use href="#i-star"/></svg></button>
+      <a href="${placeHref(x)}">${x.name}</a> ${extra}</td>`;
+  const elevTag = (ft) => ft ? html`<span class="elev">${ft.toLocaleString()}′</span>` : "";
+  const row = (x) => {
+    if (x.kind === "town") return html`<tr class="st-row">${name(x, elevTag(x.elev))}
+      <td>${x.ob?.depth != null ? inch(x.ob.depth) : x.model ? html`<span class="muted" title="No observer nearby: NOAA modeled depth">~${fmt(x.model.depth, 0)}″</span>` : dash}</td>
+      <td class="strong">${inch(x.fc?.s72)}</td><td></td>
+      <td>${pctCell(x.seasonPct, "Snowfall since Oct 1 vs. normal")}</td><td>${avyCell(x.zone)}</td></tr>`;
+    if (x.kind) return html`<tr class="st-row">${name(x, elevTag(x.elev || x.fc?.elevFt))}
+      <td>${x.model ? html`<span class="muted" title="NOAA modeled depth">~${fmt(x.model.depth, 0)}″</span>` : dash}</td>
+      <td></td><td class="strong">${inch(x.fc?.s72)}</td><td></td><td>${avyCell(x.zone)}</td></tr>`;
+    return html`<tr class="st-row">${name(x, elevTag(x.elev))}
+      <td>${inch(x.sn.depth)}</td><td></td><td class="strong">${inch(x.fc?.s72)}</td>
+      <td>${pctCell(x.pct, "Snowpack (SWE) vs. median")}</td><td>${avyCell(x.zone)}</td></tr>`;
+  };
+  const sub = (label, note) => html`<tr class="sub-h"><td colspan="6">${label}${note ? html` <span class="muted">· ${note}</span>` : ""}</td></tr>`;
+  const head = html`<thead><tr><th class="l" scope="col">Area</th><th scope="col" title="Towns: observed. Passes, ski areas: modeled. SNOTEL: measured.">On ground</th>
+    <th scope="col">Town 72 h</th><th scope="col">Mtn 72 h</th><th scope="col" title="SNOTEL: snowpack vs. median. Towns: snowfall since Oct 1 vs. normal.">Season</th><th scope="col">Avy</th></tr></thead>`;
+  const everything = [...state.data.places, ...state.data.stations];
 
   if (q) {
-    const hits = state.data.stations.filter((s) => s.name.toLowerCase().includes(q) || areaName(s.area).toLowerCase().includes(q));
+    const hits = everything.filter((x) => x.name.toLowerCase().includes(q) || areaName(x.area).toLowerCase().includes(q));
     box.innerHTML = hits.length
-      ? html`<table class="areas">${head}<tbody>${hits.map(stRow)}</tbody></table>`.s
-      : html`<p class="empty">No stations match “${state.q}”.</p>`.s;
+      ? html`<table class="areas">${head}<tbody>${hits.map(row)}</tbody></table>`.s
+      : html`<p class="empty">Nothing matches “${state.q}”.</p>`.s;
   } else {
-    const favList = state.data.stations.filter((s) => favs.has(s.id));
+    const favList = everything.filter((x) => favs.has(x.id));
     box.innerHTML = html`<table class="areas">${head}
-      ${favList.length ? html`<tbody class="grp open"><tr class="area-row fav"><th class="l" scope="rowgroup" colspan="6">Your stations</th></tr>${favList.map(stRow)}</tbody>` : ""}
+      ${favList.length ? html`<tbody class="grp open"><tr class="area-row fav"><th class="l" scope="rowgroup" colspan="6">Your places</th></tr>${favList.map(row)}</tbody>` : ""}
       ${state.areas.map((a) => {
         const open = state.selArea === a.id;
         return html`<tbody class="grp ${open ? "open" : ""}" data-area="${a.id}">
           <tr class="area-row" tabindex="0" role="button" aria-expanded="${open}" data-sel="${a.id}">
-            <th class="l" scope="rowgroup"><svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg>${a.name}<span class="swatch" style="--c:${met.color(met.area(a))}"></span></th>
-            <td></td>
-            <td><span class="pct-dot" style="--m:${pctColor(a.pct)}"></span>${a.pct ?? "—"}${a.pct != null ? "%" : ""}</td>
-            <td class="strong">${a.s72max == null ? "—" : a.s72max - a.s72min >= 1 ? `${fmt(a.s72min, 0)}–${fmt(a.s72max, 0)}″` : `${fmt(a.s72max, 0)}″`}</td>
-            <td>${a.s7max == null ? "—" : `${fmt(a.s7max, 0)}″`}</td>
-            <td>${a.avy ? html`<span class="dsq" style="--dc:${DANGER_COLORS[a.avy]}" title="${DANGER_NAMES[a.avy]}"></span>${a.avy}` : html`<span class="muted">–</span>`}</td>
+            <th class="l" scope="rowgroup"><svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg>${a.name}${met.neutral ? "" : html`<span class="swatch" style="--c:${met.color(met.area(a))}"></span>`}</th>
+            <td>${a.vdep ? (a.vdep[1] - a.vdep[0] >= 1 ? `${fmt(a.vdep[0], 0)}–${fmt(a.vdep[1], 0)}″` : `${fmt(a.vdep[1], 0)}″`) : dash}</td>
+            <td class="strong">${inch(a.v72max)}</td>
+            <td class="strong">${a.s72max == null ? dash : a.s72max - a.s72min >= 1 ? `${fmt(a.s72min, 0)}–${fmt(a.s72max, 0)}″` : `${fmt(a.s72max, 0)}″`}</td>
+            <td>${pctCell(a.pct, "Median SNOTEL snowpack vs. median")}</td>
+            <td>${a.avy ? html`<span class="dsq" style="--dc:${DANGER_COLORS[a.avy]}" title="${DANGER_NAMES[a.avy]}"></span>${a.avy}` : dash}</td>
           </tr>
-          ${open ? [...a.stations].sort((x, y) => (y.fc?.s72 ?? -1) - (x.fc?.s72 ?? -1)).map(stRow) : ""}
+          ${open ? html`
+            ${a.towns.length ? html`${sub("Towns", "observed snow on the ground; season = snowfall since Oct 1 vs. normal")}${[...a.towns].sort(byS72).map(row)}` : ""}
+            ${a.peaks.length ? html`${sub("Passes & ski areas", "~ = NOAA modeled snow depth")}${[...a.peaks].sort(byS72).map(row)}` : ""}
+            ${sub("SNOTEL", "season = snowpack vs. median")}${[...a.stations].sort(byS72).map(row)}` : ""}
         </tbody>`;
       })}
     </table>
-    <p class="note">Area rows show the median snowpack, the range of 72-hour forecasts across its stations, and the highest avalanche rating. Select an area to see its stations.</p>`.s;
+    <p class="note">On ground: the range across the area’s towns. Town 72 h: the most forecast for any town. Mtn 72 h: the range across SNOTEL sites, passes and ski areas.
+      Season: the median SNOTEL snowpack vs. normal. Select an area to see every place in it.</p>`.s;
   }
   $$("[data-sel]", box).forEach((r) => {
     const go = () => selectArea(state.selArea === r.dataset.sel ? null : r.dataset.sel, true);
@@ -281,6 +369,8 @@ function renderAreas() {
   }));
 }
 
+const allPoints = () => [...state.data.stations, ...state.data.places].map((x) => [x.lat, x.lon]);
+
 function selectArea(id, fromList) {
   state.selArea = id;
   renderAreas();
@@ -291,8 +381,7 @@ function selectArea(id, fromList) {
   }
   if (state.map) {
     const a = state.areas.find((x) => x.id === id);
-    const pts = (a ? a.stations : state.data.stations).map((s) => [s.lat, s.lon]);
-    state.map.flyToBounds(pts, { padding: [40, 40], maxZoom: a ? 9 : 7, duration: 0.6 });
+    state.map.flyToBounds(a ? a.all.map((x) => [x.lat, x.lon]) : allPoints(), { padding: [40, 40], maxZoom: a ? 9 : 7, duration: 0.6 });
   }
 }
 
@@ -309,13 +398,15 @@ function loadLeaflet() {
 }
 
 async function initMap() {
-  state.map?.remove(); state.map = null;
+  state.map?.remove(); state.map = null; state.snowLayer = null;
   try { await loadLeaflet(); } catch { $("#map").innerHTML = '<p class="empty">Map couldn’t load. Check your connection.</p>'; return; }
   if (!$("#map")) return;
   const L = window.L;
   const map = L.map("map", { zoomControl: false, attributionControl: true, zoomSnap: 0.25 });
   L.control.zoom({ position: "bottomright" }).addTo(map);
   state.map = map;
+  map.createPane("snowcover");
+  map.getPane("snowcover").style.zIndex = 250;          // above hillshade, below labels and shading
   map.createPane("labels");
   map.getPane("labels").style.zIndex = 450;            // above area shading, below station dots
   map.getPane("labels").style.pointerEvents = "none";
@@ -324,9 +415,8 @@ async function initMap() {
   map.on("popupopen", () => $(".mapcol")?.classList.add("pop-open"));
   map.on("popupclose", () => $(".mapcol")?.classList.remove("pop-open"));
   setMapTiles();
-  const pts = state.data.stations.map((s) => [s.lat, s.lon]);
   const sel = state.areas.find((a) => a.id === state.selArea);
-  map.fitBounds(sel ? sel.stations.map((s) => [s.lat, s.lon]) : pts, { padding: [30, 30], maxZoom: sel ? 9 : 7 });
+  map.fitBounds(sel ? sel.all.map((x) => [x.lat, x.lon]) : allPoints(), { padding: [30, 30], maxZoom: sel ? 9 : 7 });
   drawMapLayers();
 }
 
@@ -336,10 +426,149 @@ function setMapTiles() {
   state.tiles?.forEach((t) => t.remove());
   const t = MAP_TILES[isDark() ? "dark" : "light"];
   state.tiles = [
-    L.tileLayer(t.base, { maxZoom: 13, maxNativeZoom: 13, attribution: "Esri, USGS, NRCS SNOTEL, NWS, avalanche.org" }).addTo(map),
+    L.tileLayer(t.base, { maxZoom: 13, maxNativeZoom: 13, attribution: "Esri, USGS, NOAA, NRCS, NWS, avalanche.org" }).addTo(map),
     L.tileLayer(t.ref, { maxZoom: 16, pane: "labels", opacity: 0.9 }).addTo(map),
   ];
   state.tiles[0].bringToBack();
+}
+
+// NOAA NOHRSC modeled snow depth, drawn as 256 px tiles from the map service's export endpoint.
+function snowCoverLayer() {
+  const L = window.L;
+  const day = iso(new Date());
+  const Layer = L.TileLayer.extend({
+    getTileUrl({ x, y, z }) {
+      const size = (2 * WEB_MERC) / 2 ** z;
+      const x0 = -WEB_MERC + x * size, y1 = WEB_MERC - y * size;
+      return `${NOHRSC}/export?bbox=${x0},${y1 - size},${x0 + size},${y1}&bboxSR=3857&imageSR=3857&size=256,256` +
+        `&format=png32&transparent=true&layers=show:${NOHRSC_DEPTH_LAYER}&f=image&d=${day}`;
+    },
+  });
+  return new Layer("", { pane: "snowcover", opacity: 0.72, maxZoom: 13, maxNativeZoom: 11 });
+}
+
+let snowLegend;
+async function loadSnowLegend() {
+  if (snowLegend) return snowLegend;
+  try {
+    const j = await (await fetch(`${NOHRSC}/legend?f=json`)).json();
+    const items = j.layers.find((l) => l.layerId === NOHRSC_DEPTH_LAYER)?.legend || [];
+    const short = (v) => v < 1 ? `${Math.round(v * 10) / 10}` : `${Math.round(v)}`;
+    snowLegend = items.slice(0, 9).map((it, i) => {
+      const [lo, hi] = it.label.split("-").map(Number);
+      const label = i === 0 ? "trace" : i === 8 ? `${short(lo)}″ +` : `${short(lo)}–${short(hi)}″`;
+      return { label, img: `data:${it.contentType};base64,${it.imageData}` };
+    });
+  } catch { snowLegend = []; }
+  return snowLegend;
+}
+
+// map marker shapes: towns square, passes & ski areas triangle, SNOTEL circle
+const MARK_SVG = {
+  town: (f, k) => `<rect x="1.5" y="1.5" width="7" height="7" fill="${f}" stroke="${k}" stroke-width="1.3"/>`,
+  peak: (f, k) => `<path d="M5 1.2 9.2 8.8H.8Z" fill="${f}" stroke="${k}" stroke-width="1.3" stroke-linejoin="round"/>`,
+  snotel: (f, k) => `<circle cx="5" cy="5" r="3.8" fill="${f}" stroke="${k}" stroke-width="1.3"/>`,
+};
+
+const POP_BAR_MAX_IN = 12;   // popup mini-bars: full height = 12" in a day
+function popupHtml(x) {
+  const days = x.fc?.days || [];
+  const isSt = !x.kind;
+  const elev = x.elev || (x.kind === "ski" ? x.fc?.elevFt : null);
+  const meta = isSt ? `SNOTEL · ${fmtElev(x.elev)} · ${areaName(x.area)}`
+    : `${KIND[x.kind]}${elev ? ` · ${fmtElev(elev)}${x.kind === "ski" ? " (forecast cell)" : ""}` : ""} · ${areaName(x.area)}`;
+  const now = isSt
+    ? html`Depth <b>${x.sn.depth ?? "—"}″</b> · SWE <b>${fmtIn(x.sn.swe)}</b> · ${x.pct != null ? html`<b>${x.pct}%</b> of median` : "no median"}`
+    : x.ob?.depth != null
+      ? html`On the ground <b>${fmt(x.ob.depth, 0)}″</b> <span class="muted">(${fmtDate(x.ob.date)})</span>${x.ob.season != null ? html` · since Oct 1 <b>${fmt(x.ob.season, 1)}″</b>${x.seasonPct != null ? html` (${x.seasonPct}% of normal)` : ""}` : ""}`
+      : x.model ? html`About <b>${fmt(x.model.depth, 0)}″</b> on the ground <span class="muted">(NOAA model)</span>` : "";
+  return html`<div class="pop"><h3>${x.name}</h3>
+    <div class="r">${meta}</div>
+    <div class="pop-now">${now}
+      ${x.zone?.level > 0 ? html`<br>Avalanche <span class="dsq" style="--dc:${DANGER_COLORS[x.zone.level]}"></span><b>${DANGER_NAMES[x.zone.level]}</b> · ${x.zone.name}` : ""}</div>
+    ${days.length ? html`<table class="pop-fc" aria-label="7-day forecast">
+      <thead><tr><th></th>${days.map((d, i) => html`<th scope="col">${i === 0 ? "Today" : dow(d.date)}</th>`)}</tr></thead>
+      <tbody>
+        <tr class="bars"><th></th>${days.map((d) => html`<td><i style="height:${d.snow ? Math.max(8, Math.min(100, d.snow / POP_BAR_MAX_IN * 100)) : 0}%"></i></td>`)}</tr>
+        <tr><th scope="row">Snow″</th>${days.map((d) => html`<td class="sn">${d.snow == null ? "—" : d.snow < 0.1 ? "0" : fmt(d.snow, d.snow < 10 ? 1 : 0)}</td>`)}</tr>
+        <tr><th scope="row">Hi/lo °F</th>${days.map((d) => html`<td>${d.hi == null ? "—" : `${d.hi}/${d.lo}`}</td>`)}</tr>
+        <tr><th scope="row">Snow lvl</th>${days.map((d) => html`<td>${d.lvl == null ? "—" : d.lvl < 1000 ? "<1k" : `${(d.lvl / 1000).toFixed(1)}k`}</td>`)}</tr>
+        <tr><th scope="row">Gust mph</th>${days.map((d) => html`<td>${d.gust ?? "—"}</td>`)}</tr>
+      </tbody></table>
+      <div class="r small">72 h <b>${fc72(x)}</b> · 7 days <b>${fmtIn(x.fc?.s7, 0)}</b> · NWS grid ${x.fc?.elevFt ? `${x.fc.elevFt.toLocaleString()} ft` : ""}</div>` : html`<div class="r">No forecast available.</div>`}
+    <a class="go" href="${placeHref(x)}">${isSt ? "Station details, history and 6-hour forecast" : x.ob ? "Forecast, observations and history" : "Full forecast"} →</a></div>`.s;
+}
+
+function drawMapLayers() {
+  const L = window.L, map = state.map;
+  if (!map) return;
+  const met = MAP_METRICS[state.mapMetric];
+  const layers = state.mapLayers;
+  layers.clearLayers();
+  const sel = state.selArea;
+  const ink = isDark() ? "#e8ecf0" : "#1d2733";
+  const depthMode = state.mapMetric === "depth";
+
+  if (depthMode && !state.snowLayer) state.snowLayer = snowCoverLayer().addTo(map);
+  if (!depthMode && state.snowLayer) { state.snowLayer.remove(); state.snowLayer = null; }
+
+  if (state.mapMetric === "avy") {
+    for (const z of state.data.zones) {
+      const lvl = z.level > 0 ? z.level : 0;
+      for (const ring of z.geom || []) {
+        const poly = L.polygon(ring.map(([x, y]) => [y, x]), {
+          color: lvl ? DANGER_COLORS[lvl] : "#8b939c", weight: 1.5, fillColor: lvl ? DANGER_COLORS[lvl] : "#8b939c",
+          fillOpacity: lvl ? 0.42 : 0.12, dashArray: lvl ? null : "4 4" }).addTo(layers);
+        poly.bindTooltip(`${z.name}: ${lvl ? DANGER_NAMES[lvl] : "no rating"}`, { sticky: true });
+        poly.on("click", () => window.open(z.link, "_blank", "noopener"));
+      }
+    }
+  } else if (!depthMode) {
+    for (const a of state.areas) {
+      const v = met.area(a);
+      const dim = sel && sel !== a.id;
+      const poly = L.polygon(hull(a.stations.map((s) => [s.lat, s.lon])), {
+        color: met.color(v), weight: sel === a.id ? 2.5 : 1, opacity: dim ? 0.35 : 0.9,
+        fillColor: met.color(v), fillOpacity: dim ? 0.1 : sel === a.id ? 0.14 : 0.3 }).addTo(layers);
+      poly.bindTooltip(`${a.name} · mountains ${met.short} ${met.fmtv(v)}`, { sticky: true });
+      poly.on("click", () => selectArea(sel === a.id ? null : a.id, false));
+    }
+  } else if (sel) {
+    const a = state.areas.find((x) => x.id === sel);
+    if (a) L.polygon(hull(a.all.map((x) => [x.lat, x.lon])), { color: ink, weight: 1.5, dashArray: "5 4", fill: false, interactive: false }).addTo(layers);
+  }
+
+  const z = map.getZoom();
+  const items = [...(state.layers.snotel ? state.data.stations : []),
+    ...state.data.places.filter((p) => state.layers[layerOf(p)])];
+  for (const x of items) {
+    const kind = layerOf(x);
+    const v = x.kind ? met.place(x) : met.station(x);
+    const inSel = !sel || x.area === sel;
+    const fill = depthMode ? "#ffffff" : v == null ? "none" : met.color(v);
+    const size = Math.round((z < 7 ? (kind === "snotel" ? 8 : 11) : z < 8 ? (kind === "snotel" ? 10 : 13) : 15) * (inSel ? 1 : 0.75));
+    const icon = L.divIcon({ className: `mk mk-${kind}${inSel ? "" : " dim"}`, iconSize: [size, size],
+      html: `<svg viewBox="0 0 10 10" width="${size}" height="${size}">${MARK_SVG[kind](fill, ink)}</svg>` });
+    const mk = L.marker([x.lat, x.lon], { icon, keyboard: false, riseOnHover: true, zIndexOffset: kind === "town" ? 200 : kind === "peak" ? 100 : 0 }).addTo(layers);
+    const label = `${x.name} ${met.fmtv(v)}${x.kind && !x.ob && depthMode && v != null ? " (model)" : ""}`;
+    if (sel && inSel) mk.bindTooltip(label, { permanent: true, direction: "right", offset: [size / 2, 0], className: "st-label" });
+    else mk.bindTooltip(label, { direction: "top", offset: [0, -size / 2] });
+    mk.bindPopup(() => popupHtml(x), { maxWidth: 360, minWidth: 280, autoPanPaddingTopLeft: [10, 90], autoPanPaddingBottomRight: [10, 20] });
+  }
+  drawLegend(met, depthMode);
+}
+
+async function drawLegend(met, depthMode) {
+  const box = $("#legend");
+  if (!box) return;
+  if (depthMode) {
+    const items = await loadSnowLegend();
+    if (!$("#legend") || state.mapMetric !== "depth") return;
+    box.innerHTML = html`<span class="lg-t">Snow depth <span class="muted">(NOAA model)</span></span>
+      ${items.map((it) => html`<span class="row"><img src="${it.img}" alt="" width="14" height="10">${it.label}</span>`)}`.s;
+  } else {
+    box.innerHTML = html`<span class="lg-t">${met.label}</span>${met.legend().map(([l, c]) => html`<span class="row"><i style="--c:${c}"></i>${l}</span>`)}`.s;
+  }
 }
 
 // buffered convex hull around an area's stations (lon/lat), for shading
@@ -357,72 +586,6 @@ function hull(points) {
   for (const p of pts) { while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), p) <= 0) lower.pop(); lower.push(p); }
   for (const p of pts.reverse()) { while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), p) <= 0) upper.pop(); upper.push(p); }
   return [...lower.slice(0, -1), ...upper.slice(0, -1)].map(([x, y]) => [y, x]);
-}
-
-const POP_BAR_MAX_IN = 12;   // popup mini-bars: full height = 12" in a day
-function popupHtml(s) {
-  const days = s.fc?.days || [];
-  return html`<div class="pop"><h3>${s.name}</h3>
-    <div class="r">${s.elev.toLocaleString()} ft · ${areaName(s.area)}</div>
-    <div class="pop-now">Depth <b>${s.sn.depth ?? "—"}″</b> · SWE <b>${fmtIn(s.sn.swe)}</b> · ${s.pct != null ? html`<b>${s.pct}%</b> of median` : "no median"}
-      ${s.zone?.level > 0 ? html`<br>Avalanche <span class="dsq" style="--dc:${DANGER_COLORS[s.zone.level]}"></span><b>${DANGER_NAMES[s.zone.level]}</b> · ${s.zone.name}` : ""}</div>
-    ${days.length ? html`<table class="pop-fc" aria-label="7-day forecast">
-      <thead><tr><th></th>${days.map((d, i) => html`<th scope="col">${i === 0 ? "Today" : dow(d.date)}</th>`)}</tr></thead>
-      <tbody>
-        <tr class="bars"><th></th>${days.map((d) => html`<td><i style="height:${d.snow ? Math.max(8, Math.min(100, d.snow / POP_BAR_MAX_IN * 100)) : 0}%"></i></td>`)}</tr>
-        <tr><th scope="row">Snow″</th>${days.map((d) => html`<td class="sn">${d.snow == null ? "—" : d.snow < 0.1 ? "0" : fmt(d.snow, d.snow < 10 ? 1 : 0)}</td>`)}</tr>
-        <tr><th scope="row">Hi/lo °F</th>${days.map((d) => html`<td>${d.hi == null ? "—" : `${d.hi}/${d.lo}`}</td>`)}</tr>
-        <tr><th scope="row">Snow lvl</th>${days.map((d) => html`<td>${d.lvl == null ? "—" : d.lvl < 1000 ? "<1k" : `${(d.lvl / 1000).toFixed(1)}k`}</td>`)}</tr>
-        <tr><th scope="row">Gust mph</th>${days.map((d) => html`<td>${d.gust ?? "—"}</td>`)}</tr>
-      </tbody></table>
-      <div class="r small">72 h <b>${fc72(s)}</b> · 7 days <b>${fmtIn(s.fc?.s7, 0)}</b> · NWS grid ${s.fc?.elevFt ? `${s.fc.elevFt.toLocaleString()} ft` : ""}</div>` : html`<div class="r">No forecast available.</div>`}
-    <a class="go" href="#/s/${encodeURIComponent(s.id)}">Station details, history and 6-hour forecast →</a></div>`.s;
-}
-
-function drawMapLayers() {
-  const L = window.L, map = state.map;
-  if (!map) return;
-  const met = MAP_METRICS[state.mapMetric];
-  const layers = state.mapLayers;
-  layers.clearLayers();
-  const sel = state.selArea;
-  const ink = isDark() ? "#e8ecf0" : "#1d2733";
-
-  if (state.mapMetric === "avy") {
-    for (const z of state.data.zones) {
-      const lvl = z.level > 0 ? z.level : 0;
-      for (const ring of z.geom || []) {
-        const poly = L.polygon(ring.map(([x, y]) => [y, x]), {
-          color: lvl ? DANGER_COLORS[lvl] : "#8b939c", weight: 1.5, fillColor: lvl ? DANGER_COLORS[lvl] : "#8b939c",
-          fillOpacity: lvl ? 0.42 : 0.12, dashArray: lvl ? null : "4 4" }).addTo(layers);
-        poly.bindTooltip(`${z.name}: ${lvl ? DANGER_NAMES[lvl] : "no rating"}`, { sticky: true });
-        poly.on("click", () => window.open(z.link, "_blank", "noopener"));
-      }
-    }
-  } else {
-    for (const a of state.areas) {
-      const v = met.area(a);
-      const dim = sel && sel !== a.id;
-      const poly = L.polygon(hull(a.stations.map((s) => [s.lat, s.lon])), {
-        color: met.color(v), weight: sel === a.id ? 2.5 : 1, opacity: dim ? 0.35 : 0.9,
-        fillColor: met.color(v), fillOpacity: dim ? 0.1 : sel === a.id ? 0.14 : 0.38 }).addTo(layers);
-      poly.bindTooltip(`${a.name} · ${met.short} ${met.fmtv(v)}`, { sticky: true });
-      poly.on("click", () => selectArea(sel === a.id ? null : a.id, false));
-    }
-  }
-  for (const s of state.data.stations) {
-    const v = met.station(s);
-    const inSel = !sel || s.area === sel;
-    const z = map.getZoom();
-    const r = (z < 7 ? 3.5 : z < 8 ? 4.5 : 6) * (inSel ? 1 : 0.7);
-    const mk = L.circleMarker([s.lat, s.lon], { radius: r, weight: z < 7 ? 1 : 1.5, color: ink,
-      opacity: inSel ? (v == null ? 0.45 : 0.9) : 0.35, fillColor: met.color(v),
-      fillOpacity: v == null ? 0 : inSel ? 1 : 0.4 }).addTo(layers);
-    if (sel && inSel) mk.bindTooltip(`${s.name} ${met.fmtv(v)}`, { permanent: true, direction: "right", offset: [6, 0], className: "st-label" });
-    else mk.bindTooltip(`${s.name} · ${met.fmtv(v)}`, { direction: "top", offset: [0, -4] });
-    mk.bindPopup(() => popupHtml(s), { maxWidth: 360, minWidth: 280, autoPanPaddingTopLeft: [10, 60], autoPanPaddingBottomRight: [10, 20] });
-  }
-  $("#legend").innerHTML = html`<span class="lg-t">${met.label}</span>${met.legend().map(([l, c]) => html`<span class="row"><i style="--c:${c}"></i>${l}</span>`)}`.s;
 }
 
 // ---------------------------------------------------------------- all-stations table (sheet)
@@ -531,12 +694,7 @@ async function renderStation(id) {
       <a class="btn" href="${nrcsReportUrl(s)}" target="_blank" rel="noopener">NRCS station page <svg aria-hidden="true"><use href="#i-ext"/></svg></a>
     </div>
 
-    ${s.alerts.length ? html`<section class="panel" aria-labelledby="h-alerts">
-      <div class="panel-head"><h2 id="h-alerts">Active alerts</h2></div>
-      <div class="alert-list">${s.alerts.map((a) => html`<details class="alert-item"><summary class="alert-sum"><h3>${a.event}</h3>
-        <span class="when">until ${new Date(a.ends).toLocaleString(undefined, { weekday: "short", hour: "numeric" })}</span></summary>
-        <pre>${a.description}${a.instruction ? "\n\n" + a.instruction : ""}</pre></details>`)}</div>
-    </section>` : ""}
+    ${alertsPanel(s.alerts)}
 
     <section class="panel" aria-labelledby="h-now">
       <div class="panel-head"><h2 id="h-now">Right now</h2><span class="sub">${sn.date ? `SNOTEL reading for ${fmtDate(sn.date)}` : ""}</span></div>
@@ -554,46 +712,18 @@ async function renderStation(id) {
     </section>
 
     <div class="panel-grid">
-      <section class="panel" aria-labelledby="h-fc">
-        <div class="panel-head"><h2 id="h-fc">Forecast snowfall</h2>
-          <span class="sub">72 h <strong>${fc72(s)}</strong> · 7 days <strong>${fmtIn(fc?.s7, 0)}</strong></span></div>
-        <div id="fc-chart"><div class="skeleton-chart" style="height:170px"></div></div>
-        <div class="scroll-x">${fc ? dailyTable(fc) : ""}</div>
-        <p class="note">NWS gridded forecast for the ${fc?.elevFt ? `${fc.elevFt.toLocaleString()} ft` : ""} grid cell at this station${fc?.updated ? `, issued ${ago(fc.updated)}` : ""}. Bars are 6-hour amounts.</p>
-      </section>
-      ${s.zone ? avyPanel(s.zone) : html`<section class="panel"><div class="panel-head"><h2>Avalanche</h2></div><p class="muted">This station isn’t inside an avalanche center’s forecast zone.</p></section>`}
+      ${forecastPanel(s, "at this station")}
+      ${s.zone ? avyPanel(s.zone) : noAvy}
     </div>
 
-    <section class="panel" aria-labelledby="h-season">
-      <div class="panel-head"><h2 id="h-season">This season vs. past years</h2>
-        <div class="seg" role="group" aria-label="Measure">
-          <button type="button" data-metric="swe" aria-pressed="${state.metric === "swe"}">Water (SWE)</button>
-          <button type="button" data-metric="depth" aria-pressed="${state.metric === "depth"}">Snow depth</button>
-        </div></div>
-      <div class="chips" id="compare"></div>
-      <div class="legend" id="season-legend"></div>
-      <div id="season-chart"><div class="skeleton-chart"></div></div>
-      <p class="note" id="season-note"></p>
-      <details style="margin-top:8px"><summary class="muted" style="cursor:pointer;font-size:13px">Show as table</summary><div class="scroll-x" id="season-table"></div></details>
-    </section>
-
-    <section class="panel" aria-labelledby="h-years">
-      <div class="panel-head"><h2 id="h-years">This date, every year</h2><span class="sub" id="years-sub"></span></div>
-      <div id="years-chart"><div class="skeleton-chart" style="height:170px"></div></div>
-      <div class="enso-key" id="enso-key"></div>
-      <p class="enso-sum" id="enso-sum"></p>
-      <p class="note">Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median.
-        Strip under the bars: El Niño or La Niña from NOAA’s Oceanic Niño Index for that December–February (±0.5 °C or more; paler = weak).</p>
-    </section>`.s;
+    ${historyPanels("Water (SWE)")}`.s;
 
   $("[data-fav]", view).addEventListener("click", (e) => {
     const on = favorites.toggle(s.id);
     e.currentTarget.setAttribute("aria-pressed", on);
   });
 
-  // live 6-hour forecast
-  loadGrid(s).then((g) => forecastBars($("#fc-chart"), { periods: g.snow, aria: `Six-hour forecast snowfall for ${s.name}` }))
-    .catch(() => { $("#fc-chart").innerHTML = '<p class="muted">Hourly forecast unavailable right now (NWS API). Daily totals below.</p>'; });
+  wireForecast(s);
 
   // history
   try {
@@ -611,6 +741,153 @@ async function renderStation(id) {
     $("#years-chart").innerHTML = "";
   }
 }
+
+// ================================================================ PLACE (town, pass, ski area)
+const kmBetween = (a, b) => Math.hypot((b.lon - a.lon) * 111.32 * Math.cos((a.lat * Math.PI) / 180), (b.lat - a.lat) * 110.57);
+const NEAR_SNOTEL = 3;
+
+async function renderPlace(id) {
+  const p = state.data.places.find((x) => x.id === id);
+  const view = $("#view");
+  setPage("station");
+  if (!p) { view.innerHTML = html`<p class="empty">Place not found. <a href="#/">Back to the overview</a></p>`.s; return; }
+  document.title = `${p.name} · Snowline`;
+  scrollTo(0, 0);
+  const fav = favorites.has(p.id);
+  const ob = p.ob;
+  const near = [...state.data.stations].map((s) => [s, kmBetween(p, s)]).sort((a, b) => a[1] - b[1]).slice(0, NEAR_SNOTEL);
+  const hasHist = p.kind === "town" && p.obs && ob;
+  const elev = p.elev || (p.kind === "ski" ? p.fc?.elevFt : null);
+  state.compare[p.id] ||= null;
+  const ext = (href, label) => html`<a class="btn" href="${href}" target="_blank" rel="noopener">${label} <svg aria-hidden="true"><use href="#i-ext"/></svg></a>`;
+
+  const kpis = hasHist ? html`
+      <div class="kpi"><span class="label">Snow on the ground</span><span class="value">${fmt(ob.depth, 0)}<small>″</small></span>
+        <span class="sub">${ob.depthNormal != null ? `normal for the date ${fmt(ob.depthNormal, 0)}″` : "reported " + fmtDate(ob.date)}</span></div>
+      <div class="kpi"><span class="label">New snow, last report</span><span class="value">${fmt(ob.snow24, 1)}<small>″</small></span>
+        <span class="sub">${fmt(ob.snow7, 1)}″ in the past 7 days</span></div>
+      <div class="kpi"><span class="label">Snowfall since Oct 1</span><span class="value">${fmt(ob.season, 1)}<small>″</small></span>
+        <span class="sub">${ob.seasonNormal != null ? `normal by now ${fmt(ob.seasonNormal, 1)}″` : "no normal (short record)"}</span></div>
+      <div class="kpi"><span class="label">Percent of normal</span><span class="value">${p.seasonPct ?? "—"}<small>${p.seasonPct != null ? "%" : ""}</small></span>
+        <span class="sub">season snowfall to date</span></div>
+      <div class="kpi" data-k="rank"><span class="label">Rank for this date</span><span class="value">…</span><span class="sub">loading history</span></div>`
+    : html`
+      ${ob ? html`<div class="kpi"><span class="label">Snow on the ground</span><span class="value">${fmt(ob.depth, 0)}<small>″</small></span>
+        <span class="sub">reported ${fmtDate(ob.date)}</span></div>
+      <div class="kpi"><span class="label">New snow, last report</span><span class="value">${fmt(ob.snow24, 1)}<small>″</small></span>
+        <span class="sub">${fmt(ob.snow7, 1)}″ in the past 7 days</span></div>` : ""}
+      ${p.model ? html`<div class="kpi"><span class="label">Modeled snow depth</span><span class="value">${fmt(p.model.depth, 0)}<small>″</small></span>
+        <span class="sub">NOAA NOHRSC analysis</span></div>
+      <div class="kpi"><span class="label">Modeled snow water</span><span class="value">${fmt(p.model.swe, 1)}<small>″</small></span>
+        <span class="sub">NOAA NOHRSC analysis</span></div>` : ""}`;
+
+  view.innerHTML = html`
+    <div class="detail-head">
+      <a class="icon-btn back" href="#/" aria-label="Back to the overview"><svg><use href="#i-back"/></svg></a>
+      <div class="grow">
+        <h1>${p.name}</h1>
+        <div class="meta">${KIND[p.kind]}${elev ? ` · ${fmtElev(elev)}${p.kind === "ski" ? " (forecast cell)" : ""}` : ""} · ${areaName(p.area)}${p.state ? ` · ${p.state}` : ""}</div>
+      </div>
+      <button class="icon-btn star" type="button" data-fav="${p.id}" aria-pressed="${fav}" aria-label="${fav ? "Remove from" : "Add to"} favorites"><svg aria-hidden="true"><use href="#i-star"/></svg></button>
+    </div>
+    <div class="links">
+      ${ext(nwsPointUrl(p), "NWS point forecast")}
+      ${ext(nwsWinterUrl(p.wfo), `NWS winter page (${p.wfo})`)}
+      ${ext(nwsDiscussionUrl(p.wfo), "Forecast discussion")}
+      ${p.zone ? ext(p.zone.link, "Avalanche forecast") : ""}
+    </div>
+
+    ${alertsPanel(p.alerts)}
+
+    <section class="panel" aria-labelledby="h-now">
+      <div class="panel-head"><h2 id="h-now">Right now</h2><span class="sub">${p.obs ? `Observer: ${p.obs.name}, ${p.obs.km} km away${ob ? ` · report for ${fmtDate(ob.date)}` : ""}` : p.kind === "town" ? "No snow observer nearby" : ""}</span></div>
+      ${kpis.s.trim() ? html`<div class="kpis" id="kpis">${kpis}</div>` : html`<p class="muted">No current snow data for this spot.</p>`}
+      <div class="near"><span class="toolbar-label">Nearest SNOTEL:</span>
+        ${near.map(([s, d]) => html`<a href="#/s/${encodeURIComponent(s.id)}">${s.name}</a> <span class="muted">${fmtElev(s.elev)} · ${Math.round(d * 0.621)} mi · ${s.sn.depth ?? "—"}″ deep · ${s.pct != null ? `${s.pct}% of median` : "no median"}</span>`).reduce((a, b, i) => i ? html`${a}<span class="sep"> | </span>${b}` : b, "")}
+      </div>
+    </section>
+
+    <div class="panel-grid">
+      ${forecastPanel(p, p.kind === "town" ? "over town" : "at this spot")}
+      ${p.zone ? avyPanel(p.zone) : noAvy}
+    </div>
+
+    ${hasHist ? historyPanels("Season snowfall") : ""}`.s;
+
+  $("[data-fav]", view).addEventListener("click", (e) => {
+    const on = favorites.toggle(p.id);
+    e.currentTarget.setAttribute("aria-pressed", on);
+  });
+  wireForecast(p);
+  if (!hasHist) return;
+  try {
+    const hist = await loadTownHistory(p);
+    if (location.hash !== `#/p/${encodeURIComponent(p.id)}`) return;
+    renderHistory(p, hist);
+    $$("[data-metric]", view).forEach((b) => b.addEventListener("click", () => {
+      state.metric = b.dataset.metric;
+      $$("[data-metric]", view).forEach((x) => x.setAttribute("aria-pressed", x === b));
+      renderHistory(p, hist);
+    }));
+  } catch (e) {
+    console.error(e);
+    $("#season-chart").innerHTML = html`<div class="error">Couldn’t load this observer’s history from NOAA ACIS. ${e.message}</div>`.s;
+    $("#years-chart").innerHTML = "";
+    setKpi("rank", "—", "history unavailable");
+  }
+}
+
+function alertsPanel(alerts) {
+  return alerts.length ? html`<section class="panel" aria-labelledby="h-alerts">
+      <div class="panel-head"><h2 id="h-alerts">Active alerts</h2></div>
+      <div class="alert-list">${alerts.map((a) => html`<details class="alert-item"><summary class="alert-sum"><h3>${a.event}</h3>
+        <span class="when">until ${new Date(a.ends).toLocaleString(undefined, { weekday: "short", hour: "numeric" })}</span></summary>
+        <pre>${a.description}${a.instruction ? "\n\n" + a.instruction : ""}</pre></details>`)}</div>
+    </section>` : "";
+}
+
+function historyPanels(firstLabel) {
+  return html`
+    <section class="panel" aria-labelledby="h-season">
+      <div class="panel-head"><h2 id="h-season">This season vs. past years</h2>
+        <div class="seg" role="group" aria-label="Measure">
+          <button type="button" data-metric="swe" aria-pressed="${state.metric === "swe"}">${firstLabel}</button>
+          <button type="button" data-metric="depth" aria-pressed="${state.metric === "depth"}">Snow depth</button>
+        </div></div>
+      <div class="chips" id="compare"></div>
+      <div class="legend" id="season-legend"></div>
+      <div id="season-chart"><div class="skeleton-chart"></div></div>
+      <p class="note" id="season-note"></p>
+      <details style="margin-top:8px"><summary class="muted" style="cursor:pointer;font-size:13px">Show as table</summary><div class="scroll-x" id="season-table"></div></details>
+    </section>
+
+    <section class="panel" aria-labelledby="h-years">
+      <div class="panel-head"><h2 id="h-years">This date, every year</h2><span class="sub" id="years-sub"></span></div>
+      <div id="years-chart"><div class="skeleton-chart" style="height:170px"></div></div>
+      <div class="enso-key" id="enso-key"></div>
+      <p class="enso-sum" id="enso-sum"></p>
+      <p class="note">Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median.
+        Strip under the bars: El Niño or La Niña from NOAA’s Oceanic Niño Index for that December–February (±0.5 °C or more; paler = weak).</p>
+    </section>`;
+}
+
+function forecastPanel(x, where) {
+  const fc = x.fc;
+  return html`<section class="panel" aria-labelledby="h-fc">
+        <div class="panel-head"><h2 id="h-fc">Forecast snowfall</h2>
+          <span class="sub">72 h <strong>${fc72(x)}</strong> · 7 days <strong>${fmtIn(fc?.s7, 0)}</strong></span></div>
+        <div id="fc-chart"><div class="skeleton-chart" style="height:170px"></div></div>
+        <div class="scroll-x">${fc ? dailyTable(fc) : ""}</div>
+        <p class="note">NWS gridded forecast for the ${fc?.elevFt ? `${fc.elevFt.toLocaleString()} ft` : ""} grid cell ${where}${fc?.updated ? `, issued ${ago(fc.updated)}` : ""}. Bars are 6-hour amounts.</p>
+      </section>`;
+}
+
+function wireForecast(x) {
+  loadGrid(x).then((g) => forecastBars($("#fc-chart"), { periods: g.snow, aria: `Six-hour forecast snowfall for ${x.name}` }))
+    .catch(() => { $("#fc-chart").innerHTML = '<p class="muted">Hourly forecast unavailable right now (NWS API). Daily totals below.</p>'; });
+}
+
+const noAvy = html`<section class="panel"><div class="panel-head"><h2>Avalanche</h2></div><p class="muted">Not inside an avalanche center’s forecast zone.</p></section>`;
 
 function dailyTable(fc) {
   const d = fc.days;
@@ -645,7 +922,8 @@ function renderHistory(s, hist) {
   const band = hist.band[el];
   const cur = hist.years[hist.currentWY]?.[el];
   const idx = lastIndex(cur);
-  const unitWord = el === "swe" ? "snow water equivalent" : "snow depth";
+  const town = s.kind === "town";
+  const unitWord = el === "swe" ? (town ? "snowfall since Oct 1" : "snow water equivalent") : "snow depth";
   const digits = el === "swe" ? 1 : 0;
 
   // default comparison: last year
@@ -654,7 +932,15 @@ function renderHistory(s, hist) {
 
   // ----- KPIs (always SWE-based, matching NRCS) -----
   const sweB = hist.band.swe, sweCur = hist.years[hist.currentWY]?.swe, si = lastIndex(sweCur);
-  if (si >= 0) {
+  if (town && si >= 0) {
+    const v = sweCur[si];
+    const vals = Object.entries(hist.years).filter(([wy]) => sweB.years.includes(Number(wy)) || Number(wy) === hist.currentWY)
+      .map(([wy, y]) => [Number(wy), y.swe?.[si]]).filter(([, x]) => x != null);
+    const rank = vals.filter(([, x]) => x > v).length + 1;
+    const lower = vals.filter(([wy, x]) => wy !== hist.currentWY && x < v).length;
+    setKpi("rank", `${ordinal(rank)}<small> of ${vals.length}</small>`,
+      `snowfall since Oct 1 · more than ${Math.round((lower / Math.max(1, vals.length - 1)) * 100)}% of winters since ${vals[0] ? seasonLabel(vals[0][0]) : ""}`);
+  } else if (si >= 0) {
     const v = sweCur[si];
     const vals = Object.entries(hist.years).map(([wy, y]) => [Number(wy), y.swe?.[si]]).filter(([, x]) => x != null);
     const rank = vals.filter(([, x]) => x > v).length + 1;
@@ -714,9 +1000,10 @@ function renderHistory(s, hist) {
       aria: `${unitWord} through the water year for ${s.name}. Use left and right arrow keys to read values.`,
     });
   }
-  $("#season-note").textContent = `Winter ${seasonLabel(hist.currentWY)} (Oct 1 – Sep 30), ${unitWord} in inches. ` +
+  $("#season-note").textContent = (town ? `${s.obs.name} observer, winter ${seasonLabel(hist.currentWY)}: ${unitWord} in inches. ` : `Winter ${seasonLabel(hist.currentWY)} (Oct 1 – Sep 30), ${unitWord} in inches. `) +
     `Range from ${band.years.length} complete winters (${band.years[0] ? seasonLabel(band.years[0]) : "—"} to ${band.years.length ? seasonLabel(band.years.at(-1)) : "—"}). ` +
-    (el === "swe" && band.official ? "Median is the NRCS 1991–2020 normal." : "Median computed from 1991–2020 where available, otherwise the full record.");
+    (el === "swe" && band.official ? "Median is the NRCS 1991–2020 normal." : "Median computed from 1991–2020 where available, otherwise the full record.") +
+    (town ? " Winters with many missing reports are left out." : "");
 
   // ----- table view (1st & 15th of each month) -----
   const rows = [];
@@ -755,6 +1042,7 @@ function renderEnso(bars, hist, unitWord, bi) {
   const groups = [["nino", "El Niño"], ["neutral", "neutral"], ["nina", "La Niña"]].map(([ph, l]) => [l, med(by(ph)), by(ph).length]);
   const cur = state.data.enso?.[hist.currentWY];
   const d = state.metric === "swe" ? 1 : 0;
+  unitWord = unitWord.replace(" since Oct 1", " to date");
   sum.innerHTML = html`Median ${unitWord} on ${wyLabel(bi)}:
     ${groups.filter(([, v]) => v != null).map(([l, v, n], i) => html`${i ? " · " : ""}${l} winters <b>${fmt(v, d)}″</b> <span class="muted">(${n})</span>`)}.
     ${cur ? html` This winter: <b>${ensoLabel(cur)}</b>${cur.partial ? html` <span class="muted">(ONI ${cur.oni > 0 ? "+" : ""}${cur.oni.toFixed(1)} for ${cur.partial}, so far)</span>` : ""}.` : ""}`.s;

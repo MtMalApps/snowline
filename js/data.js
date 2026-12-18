@@ -3,6 +3,9 @@ import { store, todayISO, waterYear, wyIndex, WY_DAYS, iso, quantile } from "./u
 
 const AWDB = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1";
 const NWS = "https://api.weather.gov";
+const ACIS = "https://data.rcc-acis.org";
+const TOWN_HISTORY_FROM = "1980-10-01";   // valley observer records loaded from here on
+const TOWN_MAX_MISSING = 20;              // winters missing more Oct–Apr snowfall reports are left out
 const HIST_CACHE_MAX = 8;       // stations kept in localStorage
 const NORMAL_SPAN = [1991, 2020];
 
@@ -14,9 +17,10 @@ async function getJSON(url, opts = {}) {
 
 // ---------- overview ----------
 export async function loadOverview() {
-  const [cfg, cur] = await Promise.all([
+  const [cfg, cur, pl] = await Promise.all([
     getJSON("data/stations.json"),
     getJSON(`data/current.json?t=${Math.floor(Date.now() / 300000)}`),  // bust caches every 5 min
+    getJSON("data/places.json").catch(() => ({ places: [] })),
   ]);
   const zones = Object.fromEntries(cur.avyZones.map((z) => [z.id, z]));
   const stations = cfg.stations.map((s) => {
@@ -26,7 +30,15 @@ export async function loadOverview() {
     const alerts = cur.alerts.filter((a) => a.zones.includes(s.zone));
     return { ...s, sn, fc, zone, alerts, pct: sn.sweMed ? Math.round((sn.swe / sn.sweMed) * 100) : null };
   });
-  return { areas: cfg.areas, stations, alerts: cur.alerts, zones: cur.avyZones, discussions: cur.discussions || [], enso: cur.enso || {}, generated: cur.generated };
+  const places = pl.places.map((p) => {
+    const ob = cur.valley?.[p.id] || null;
+    return { ...p, ob, model: cur.modeled?.[p.id] || null,
+      fc: cur.forecast[`${p.wfo}/${p.gx},${p.gy}`] || null,
+      zone: zones[cur.avyByStation[p.id]] || null,
+      alerts: cur.alerts.filter((a) => a.zones.includes(p.zone)),
+      seasonPct: ob?.season != null && ob.seasonNormal >= 1 ? Math.round((ob.season / ob.seasonNormal) * 100) : null };
+  });
+  return { areas: cfg.areas, stations, places, alerts: cur.alerts, zones: cur.avyZones, discussions: cur.discussions || [], enso: cur.enso || {}, generated: cur.generated };
 }
 
 // ---------- favorites ----------
@@ -119,6 +131,46 @@ function analyze(raw, today) {
     res.band.swe.official = true;
   }
   return res;
+}
+
+// ---------- valley observer history (NOAA ACIS): season snowfall since Oct 1 and snow depth ----------
+// Same shape as loadHistory, with "swe" holding cumulative season snowfall.
+export async function loadTownHistory(p) {
+  const key = `hist:${p.id}`;
+  const today = todayISO();
+  const cached = store.get(key, null);
+  let raw;
+  if (cached && cached.day === today) {
+    raw = cached.raw;
+  } else {
+    const j = await getJSON(`${ACIS}/StnData?uid=${p.obs.uid}&sdate=${TOWN_HISTORY_FROM}&edate=${today}&elems=snow,snwd`);
+    raw = townCompact(j.data || [], today);
+    saveHist(key, { day: today, raw });
+  }
+  return analyze(raw, today);
+}
+
+const acisNum = (v) => {
+  if (v == null || v === "M" || v === "S" || v === "") return null;
+  if (v === "T") return 0;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+function townCompact(rows, today) {
+  const out = { WTEQ: {}, SNWD: {}, median: new Array(WY_DAYS).fill(null) };
+  const cum = {}, miss = {};
+  for (const [d, sn, sd] of rows) {
+    const wy = waterYear(d), i = wyIndex(d);
+    const s = acisNum(sn), dep = acisNum(sd);
+    if (s == null && i < 212) miss[wy] = (miss[wy] || 0) + 1;
+    cum[wy] = (cum[wy] || 0) + (s || 0);
+    (out.WTEQ[wy] ||= new Array(WY_DAYS).fill(null))[i] = Math.round(cum[wy] * 10) / 10;
+    if (dep != null) (out.SNWD[wy] ||= new Array(WY_DAYS).fill(null))[i] = dep;
+  }
+  const cur = waterYear(today);
+  for (const wy of Object.keys(miss)) if (miss[wy] > TOWN_MAX_MISSING && Number(wy) !== cur) delete out.WTEQ[wy];
+  return out;
 }
 
 // ---------- live NWS grid (6-hourly snowfall etc.) ----------
