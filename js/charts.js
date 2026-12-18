@@ -182,14 +182,17 @@ export const ensoLabel = (e) => e.phase === "neutral" ? "Neutral"
   : `${e.strength[0].toUpperCase()}${e.strength.slice(1)} ${e.phase === "nino" ? "El Niño" : "La Niña"}`;
 
 // ============================================================ year bars (value on this date, every year)
-// opts: { bars:[{key,label,value,color?,current?}], ref:{value,label}, onToggle(key) }
+// opts: { bars:[{key,label,value,color?,current?,enso?}], ref:{value,label}, onToggle(key),
+//         mode: "compare" (bars colored by comparison year) | "enso" (bars colored by El Niño / La Niña phase),
+//         phaseRefs: [{phase, value, label}] (enso mode: median line per phase) }
 export function yearBars(container, opts) {
   frame(container, (W, tip) => {
-    const hasEnso = opts.bars.some((b) => b.enso);
-    const H = hasEnso ? 184 : 170, m = { t: 12, r: 8, b: hasEnso ? 36 : 24, l: 34 };
+    const enso = opts.mode === "enso";
+    const H = 170, m = { t: 12, r: 8, b: 24, l: 34 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
     const n = opts.bars.length;
-    const { max, ticks } = niceTicks(Math.max(1, ...opts.bars.map((b) => b.value ?? 0), opts.ref?.value ?? 0) * 1.05);
+    const refVals = enso ? (opts.phaseRefs || []).map((r) => r.value) : [opts.ref?.value ?? 0];
+    const { max, ticks } = niceTicks(Math.max(1, ...opts.bars.map((b) => b.value ?? 0), ...refVals) * 1.05);
     const slot = iw / n, gap = Math.min(2, slot * 0.25), bw = Math.max(1.5, slot - gap);
     const Y = (v) => m.t + ih - (v / max) * ih;
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart-svg", role: "group", "aria-label": opts.aria });
@@ -205,35 +208,41 @@ export function yearBars(container, opts) {
         svgEl("text", { x: x + bw / 2, y: H - 7, class: `tick${b.current ? " strong" : ""}`, "text-anchor": "middle" }, svg)
           .textContent = b.short;
       }
-      if (b.enso && b.enso.phase !== "neutral") {
-        svgEl("rect", { x, y: m.t + ih + 4, width: bw, height: 6, rx: 1,
-          class: `enso ${b.enso.phase} ${b.enso.strength.replace(" ", "-")}${b.enso.partial ? " partial" : ""}` }, svg);
-      }
       if (b.value == null) return;
       const y = Y(b.value), h = Math.max(0, m.t + ih - y);
       const r = Math.min(3, bw / 2, h);
       const d = `M${x},${m.t + ih}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${m.t + ih}Z`;
-      const cls = b.current ? "bar current" : b.color ? "bar picked" : "bar";
-      svgEl("path", { d, class: cls, style: b.color ? `--c:${b.color}` : null }, svg);
+      const ph = b.enso?.phase;
+      const cls = enso
+        ? `bar ph-${ph || "none"}${ph && ph !== "neutral" ? ` ${b.enso.strength.replace(" ", "-")}` : ""}${b.current ? " now" : ""}`
+        : b.current ? "bar current" : b.color ? "bar picked" : "bar";
+      svgEl("path", { d, class: cls, style: !enso && b.color ? `--c:${b.color}` : null }, svg);
+      const canToggle = !enso && !b.current;
       const hitR = svgEl("rect", { x: m.l + i * slot, y: m.t, width: slot, height: ih, fill: "transparent",
-        tabindex: b.current ? -1 : 0, role: "button", class: "bar-hit",
-        "aria-label": `${b.label}: ${fmt(b.value, 1)} inches. ${b.color ? "Remove from" : "Add to"} comparison` }, svg);
+        tabindex: canToggle ? 0 : -1, role: canToggle ? "button" : "img", class: "bar-hit",
+        "aria-label": `${b.label}: ${fmt(b.value, 1)} inches${b.enso ? `, ${ensoLabel(b.enso)}` : ""}.${canToggle ? ` ${b.color ? "Remove from" : "Add to"} comparison` : ""}` }, svg);
+      const phaseColor = ph === "nino" ? "var(--nino)" : ph === "nina" ? "var(--nina)" : "var(--bar)";
       const show = () => showTip(tip, container, x + bw / 2, m.t, [
-        { color: b.current ? "var(--s1)" : b.color || "var(--bar)", value: `${fmt(b.value, 1)}″`, label: b.current ? "This winter" : "on this date" },
-        ...(opts.ref ? [{ color: "var(--ink-2)", value: `${fmt(opts.ref.value, 1)}″`, label: opts.ref.label }] : []),
+        { color: enso ? phaseColor : b.current ? "var(--s1)" : b.color || "var(--bar)", value: `${fmt(b.value, 1)}″`, label: b.current ? "This winter" : "on this date" },
+        ...(!enso && opts.ref ? [{ color: "var(--ink-2)", value: `${fmt(opts.ref.value, 1)}″`, label: opts.ref.label }] : []),
+        ...(enso ? (opts.phaseRefs || []).filter((r) => r.phase === ph).map((r) => ({ color: phaseColor, value: `${fmt(r.value, 1)}″`, label: r.label })) : []),
         ...(b.enso ? [{ color: b.enso.phase === "nino" ? "var(--nino)" : b.enso.phase === "nina" ? "var(--nina)" : null,
           value: ensoLabel(b.enso), label: `ONI ${b.enso.oni > 0 ? "+" : ""}${b.enso.oni.toFixed(1)}${b.enso.partial ? ` (${b.enso.partial}, so far)` : ""}` }] : []),
-      ], `${b.label}${b.current ? "" : b.color ? " · tap to remove" : " · tap to compare"}`);
+      ], `${b.label}${canToggle ? (b.color ? " · tap to remove" : " · tap to compare") : ""}`);
       hitR.addEventListener("pointerenter", show);
       hitR.addEventListener("focus", show);
       hitR.addEventListener("pointerleave", () => { tip.hidden = true; });
       hitR.addEventListener("blur", () => { tip.hidden = true; });
-      if (!b.current) {
+      if (canToggle) {
         hitR.addEventListener("click", () => opts.onToggle?.(b.key));
         hitR.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); opts.onToggle?.(b.key); } });
       }
     });
-    if (opts.ref?.value != null) {
+    if (enso) {
+      for (const r of opts.phaseRefs || []) {
+        svgEl("line", { x1: m.l, x2: m.l + iw, y1: Y(r.value), y2: Y(r.value), class: `ref-line ph-${r.phase}` }, svg);
+      }
+    } else if (opts.ref?.value != null) {
       svgEl("line", { x1: m.l, x2: m.l + iw, y1: Y(opts.ref.value), y2: Y(opts.ref.value), class: "ref-line" }, svg);
     }
   });

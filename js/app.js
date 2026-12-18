@@ -24,6 +24,7 @@ const state = {
   layers: { town: true, peak: true, snotel: true, ...store.get("mapLayers", {}) },
   compare: {},                            // stationId -> [wy,...]
   metric: "swe",
+  yearsHl: store.get("yearsHl", "compare"),   // year bars highlight: "compare" | "enso"
 };
 
 // ---------------------------------------------------------------- helpers
@@ -875,12 +876,16 @@ function historyPanels(firstLabel) {
     </section>
 
     <section class="panel" aria-labelledby="h-years">
-      <div class="panel-head"><h2 id="h-years">This date, every year</h2><span class="sub" id="years-sub"></span></div>
-      <div id="years-chart"><div class="skeleton-chart" style="height:170px"></div></div>
+      <div class="panel-head"><div><h2 id="h-years">This date, every winter</h2><div class="sub" id="years-sub"></div></div>
+        <div class="seg" role="group" aria-label="Highlight">
+          <span class="seg-label">Highlight</span>
+          <button type="button" data-hl="compare" aria-pressed="${state.yearsHl === "compare"}">Comparison years</button>
+          <button type="button" data-hl="enso" aria-pressed="${state.yearsHl === "enso"}">El Niño / La Niña</button>
+        </div></div>
       <div class="enso-key" id="enso-key"></div>
+      <div id="years-chart"><div class="skeleton-chart" style="height:170px"></div></div>
       <p class="enso-sum" id="enso-sum"></p>
-      <p class="note">Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median.
-        Strip under the bars: El Niño or La Niña from NOAA’s Oceanic Niño Index for that December–February (±0.5 °C or more; paler = weak).</p>
+      <p class="note" id="years-note"></p>
     </section>`;
 }
 
@@ -1034,31 +1039,46 @@ function renderHistory(s, hist) {
     key: wy, label: seasonLabel(wy), short: seasonShort(wy), value: hist.years[wy][el]?.[bi] ?? null, current: wy === hist.currentWY, color: comps.includes(wy) ? colorOf(wy) : null,
     enso: state.data.enso?.[wy] || null,
   })).filter((b) => b.value != null || b.current);
-  renderEnso(bars, hist, unitWord, bi);
-  $("#years-sub").textContent = `${unitWord} on ${wyLabel(bi)} · ${bars.length} winters`;
+  const day = wyLabel(bi);
+  const [title, what] = town
+    ? (el === "swe" ? [`Snowfall Oct 1 – ${day}, every winter`, "total new snow that fell from Oct 1 through this date"]
+                    : [`Snow on the ground on ${day}, every winter`, "depth of snow on the ground that day"])
+    : (el === "swe" ? [`Snowpack on ${day}, every winter`, "snow water equivalent: the water held in the snowpack that day"]
+                    : [`Snowpack depth on ${day}, every winter`, "depth of the snowpack on the ground that day"]);
+  $("#h-years").textContent = title;
+  $("#years-sub").textContent = `Inches · ${what} · ${bars.length} winters`;
+  const hl = state.yearsHl;
+  const phaseRefs = renderEnso(bars, hist, unitWord, bi, hl);
+  $("#years-note").textContent = hl === "enso"
+    ? "Bars colored by that winter’s El Niño / La Niña phase (NOAA Oceanic Niño Index, Dec–Feb, ±0.5 °C or more); paler = weak event. Dashed lines: median for each phase. This winter is outlined."
+    : "Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median for the date. Switch Highlight to color the bars by El Niño / La Niña.";
+  $$("[data-hl]").forEach((b) => { b.setAttribute("aria-pressed", b.dataset.hl === hl); b.onclick = () => { state.yearsHl = b.dataset.hl; store.set("yearsHl", state.yearsHl); rerender(); }; });
   yearBars($("#years-chart"), {
-    bars, ref: band.median[bi] != null ? { value: band.median[bi], label: "Median" } : null,
-    aria: `${unitWord} on ${wyLabel(bi)} for each year`,
+    bars, mode: hl, phaseRefs,
+    ref: band.median[bi] != null ? { value: band.median[bi], label: "Median" } : null,
+    aria: `${title}. ${what}, inches, for each winter`,
     onToggle: (wy) => toggleYear(s, wy, rerender),
   });
 }
 
-function renderEnso(bars, hist, unitWord, bi) {
+// Sentence comparing phases, the key for enso mode, and per-phase medians (returned for the chart).
+function renderEnso(bars, hist, unitWord, bi, hl) {
   const key = $("#enso-key"), sum = $("#enso-sum");
-  if (!key) return;
-  if (!bars.some((b) => b.enso)) { key.textContent = ""; sum.textContent = ""; return; }
-  key.innerHTML = html`<span><i style="--c:var(--nino)"></i>El Niño</span><span><i style="--c:var(--nina)"></i>La Niña</span>
-    <span class="muted">no strip = neutral</span>`.s;
+  if (!key) return [];
+  if (!bars.some((b) => b.enso)) { key.textContent = ""; sum.textContent = ""; return []; }
   const med = (arr) => { if (!arr.length) return null; const a = [...arr].sort((x, y) => x - y); const k = (a.length - 1) / 2; return (a[Math.floor(k)] + a[Math.ceil(k)]) / 2; };
   const past = bars.filter((b) => !b.current && b.value != null && b.enso);
   const by = (ph) => past.filter((b) => b.enso.phase === ph).map((b) => b.value);
-  const groups = [["nino", "El Niño"], ["neutral", "neutral"], ["nina", "La Niña"]].map(([ph, l]) => [l, med(by(ph)), by(ph).length]);
+  const groups = [["nino", "El Niño"], ["neutral", "Neutral"], ["nina", "La Niña"]].map(([ph, l]) => ({ ph, l, v: med(by(ph)), n: by(ph).length }));
   const cur = state.data.enso?.[hist.currentWY];
   const d = state.metric === "swe" ? 1 : 0;
-  unitWord = unitWord.replace(" since Oct 1", " to date");
-  sum.innerHTML = html`Median ${unitWord} on ${wyLabel(bi)}:
-    ${groups.filter(([, v]) => v != null).map(([l, v, n], i) => html`${i ? " · " : ""}${l} winters <b>${fmt(v, d)}″</b> <span class="muted">(${n})</span>`)}.
+  key.innerHTML = hl === "enso" ? html`<span><i style="--c:var(--nino)"></i>El Niño</span><span><i style="--c:var(--nina)"></i>La Niña</span>
+    <span><i style="--c:var(--bar)"></i>Neutral</span><span><i class="ln" style="--c:var(--ink-2)"></i>Phase medians</span><span><i class="outline"></i>This winter</span>`.s : "";
+  const word = unitWord.replace(" since Oct 1", " to date");
+  sum.innerHTML = html`Median ${word} on ${wyLabel(bi)}:
+    ${groups.filter((g) => g.v != null).map((g, i) => html`${i ? " · " : ""}${hl === "enso" ? html`<i class="ph-dot ph-${g.ph}"></i>` : ""}${g.l} winters <b>${fmt(g.v, d)}″</b> <span class="muted">(${g.n})</span>`)}.
     ${cur ? html` This winter: <b>${ensoLabel(cur)}</b>${cur.partial ? html` <span class="muted">(ONI ${cur.oni > 0 ? "+" : ""}${cur.oni.toFixed(1)} for ${cur.partial}, so far)</span>` : ""}.` : ""}`.s;
+  return groups.filter((g) => g.v != null && g.n >= 3).map((g) => ({ phase: g.ph, value: g.v, label: `${g.l} median` }));
 }
 
 function toggleYear(s, wy, rerender) {

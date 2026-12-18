@@ -1,5 +1,5 @@
 // Service worker: app shell cache-first, data network-first (falls back to last copy offline).
-const VERSION = "snowline-v6";
+const VERSION = "snowline-v9";
 const SHELL = [
   "./", "index.html", "css/app.css", "js/app.js", "js/data.js", "js/charts.js", "js/util.js",
   "manifest.webmanifest", "icons/icon.svg", "data/stations.json", "data/places.json",
@@ -20,7 +20,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   const sameOrigin = url.origin === location.origin;
   const isData = (sameOrigin && url.pathname.includes("/data/")) ||
-    /api\.weather\.gov|wcc\.sc\.egov\.usda\.gov|api\.avalanche\.org/.test(url.host);
+    /api\.weather\.gov|wcc\.sc\.egov\.usda\.gov|api\.avalanche\.org|data\.rcc-acis\.org/.test(url.host);
 
   if (isData) {
     // network first; keep a copy (keyed without the cache-busting query) for offline use
@@ -32,8 +32,9 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (sameOrigin) {
-    // network-first for the app shell too, so updates show up on the next load; cache is the offline fallback
-    e.respondWith(fetch(req).then((res) => {
+    // network-first for the app shell too, so updates show up on the next load; cache is the offline fallback.
+    // "no-cache" makes the browser re-check each file with the server (cheap 304s) instead of reusing a stale copy.
+    e.respondWith(fetch(req, { cache: "no-cache" }).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
       return res;
     }).catch(() => caches.match(req).then((r) => r || caches.match("index.html"))));

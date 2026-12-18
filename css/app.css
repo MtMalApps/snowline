@@ -411,13 +411,26 @@
   .chart .bar-hit { cursor: pointer; outline: none; }
   .chart .bar-hit:focus-visible { stroke: var(--focus); stroke-width: 2; }
   .chart:has(.bar-hit:hover) .bar { opacity: .55; }
-  .chart .enso.nino { fill: var(--nino); }
-  .chart .enso.nina { fill: var(--nina); }
-  .chart .enso.weak { opacity: .4; }
-  .chart .enso.moderate { opacity: .7; }
-  .chart .enso.partial { opacity: .55; }
+  /* year bars, El Niño / La Niña highlight */
+  .chart .bar.ph-nino { fill: var(--nino); }
+  .chart .bar.ph-nina { fill: var(--nina); }
+  .chart .bar.ph-neutral, .chart .bar.ph-none { fill: var(--bar); }
+  .chart .bar.weak { fill-opacity: .45; }
+  .chart .bar.moderate { fill-opacity: .72; }
+  .chart .bar.now { stroke: var(--ink); stroke-width: 2; paint-order: stroke; }
+  .chart .ref-line.ph-nino { stroke: var(--nino); }
+  .chart .ref-line.ph-nina { stroke: var(--nina); }
+  .chart .ref-line.ph-neutral { stroke: var(--ink-2); }
+  .ph-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-inline-end: 4px; vertical-align: -0.5px; background: var(--bar); }
+  .ph-dot.ph-nino { background: var(--nino); }
+  .ph-dot.ph-nina { background: var(--nina); }
   .enso-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-2); margin-top: 6px; align-items: center; }
-  .enso-key i { display: inline-block; width: 14px; height: 6px; border-radius: 1px; margin-inline-end: 5px; vertical-align: 1px; background: var(--c); }
+  .enso-key:empty { display: none; }
+  .enso-key { margin: 0 0 6px; }
+  .enso-key i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-inline-end: 5px; vertical-align: -1px; background: var(--c); }
+  .enso-key i.ln { height: 0; width: 16px; border-radius: 0; background: none; border-top: 2px dashed var(--c); vertical-align: 3px; }
+  .enso-key i.outline { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
+  .seg .seg-label { align-self: center; padding: 0 8px; font-size: 12px; color: var(--ink-2); border-inline-end: 1px solid var(--line-2); }
   .enso-sum { font-size: 13px; margin-top: 6px; }
   .enso-sum b { font-weight: 650; }
   .chart .ref-line { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: none; }

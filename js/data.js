@@ -9,10 +9,16 @@ const TOWN_MAX_MISSING = 20;              // winters missing more Oct–Apr snow
 const HIST_CACHE_MAX = 8;       // stations kept in localStorage
 const NORMAL_SPAN = [1991, 2020];
 
+const FETCH_TRIES = 3;          // NRCS's load balancer intermittently answers 403; NWS sometimes 5xx
+const RETRY_STATUS = new Set([403, 429, 500, 502, 503, 504]);
+
 async function getJSON(url, opts = {}) {
-  const r = await fetch(url, { ...opts, headers: { Accept: "application/geo+json, application/json" } });
-  if (!r.ok) throw new Error(`${r.status} ${r.statusText} — ${url}`);
-  return r.json();
+  for (let i = 1; ; i++) {
+    const r = await fetch(url, { ...opts, headers: { Accept: "application/geo+json, application/json" } });
+    if (r.ok) return r.json();
+    if (i >= FETCH_TRIES || !RETRY_STATUS.has(r.status)) throw new Error(`${r.status} ${r.statusText} — ${url}`);
+    await new Promise((res) => setTimeout(res, 400 * i));
+  }
 }
 
 // ---------- overview ----------
@@ -160,15 +166,19 @@ const acisNum = (v) => {
 function townCompact(rows, today) {
   const out = { WTEQ: {}, SNWD: {}, median: new Array(WY_DAYS).fill(null) };
   const cum = {}, miss = {};
+  const lastReport = {};                     // last day each winter with a real snowfall report
   for (const [d, sn, sd] of rows) {
     const wy = waterYear(d), i = wyIndex(d);
     const s = acisNum(sn), dep = acisNum(sd);
     if (s == null && i < 212) miss[wy] = (miss[wy] || 0) + 1;
+    if (s != null) lastReport[wy] = i;
     cum[wy] = (cum[wy] || 0) + (s || 0);
     (out.WTEQ[wy] ||= new Array(WY_DAYS).fill(null))[i] = Math.round(cum[wy] * 10) / 10;
     if (dep != null) (out.SNWD[wy] ||= new Array(WY_DAYS).fill(null))[i] = dep;
   }
   const cur = waterYear(today);
+  // this winter: don't carry the running total past the observer's latest report
+  if (out.WTEQ[cur] && lastReport[cur] != null) out.WTEQ[cur].fill(null, lastReport[cur] + 1);
   for (const wy of Object.keys(miss)) if (miss[wy] > TOWN_MAX_MISSING && Number(wy) !== cur) delete out.WTEQ[wy];
   return out;
 }
