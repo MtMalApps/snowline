@@ -34,6 +34,11 @@ PACIFIC_WFOS = {"OTX", "PDT", "SEW"}   # everything else here is Mountain time
 ALERT_WORDS = ("Winter", "Blizzard", "Avalanche", "Snow", "Ice Storm", "Wind Chill",
                "Cold", "High Wind", "Freezing")
 
+WFO_NAMES = {"MSO": "Missoula", "OTX": "Spokane", "BOI": "Boise", "PIH": "Pocatello",
+             "TFX": "Great Falls", "BYZ": "Billings", "RIW": "Riverton"}
+ZONE_SIMPLIFY_DEG = 0.01
+AVY_BBOX = (-117.6, 41.9, -109.5, 49.1)   # lon/lat box for western MT + ID (+ edges of WY)   # drop avalanche-zone outline points closer than this (~1 km)
+
 MM_PER_IN = 25.4
 FT_PER_M = 3.28084
 MPH_PER_KMH = 0.621371
@@ -219,27 +224,49 @@ def point_in_geom(x, y, geom):
     return False
 
 
+def simplify_geom(geom):
+    """Round to 3 decimals and thin points, so outlines stay small in current.json."""
+    polys = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
+    out = []
+    for poly in polys:
+        ring = poly[0]
+        kept = [ring[0]]
+        for x, y in ring[1:]:
+            if abs(x - kept[-1][0]) + abs(y - kept[-1][1]) >= ZONE_SIMPLIFY_DEG:
+                kept.append([x, y])
+        if len(kept) >= 4:
+            out.append([[round(x, 3), round(y, 3)] for x, y in kept])
+    return out      # list of outer rings, [lon, lat]
+
+
 def fetch_avalanche(stations):
+    """All forecast zones inside the region box (with outlines), plus which zone each station sits in."""
     data = get_json(AVY_MAP)
     if not data:
         return [], {}
+    lo_x, lo_y, hi_x, hi_y = AVY_BBOX
     zones, station_zone = [], {}
-    feats = [f for f in data["features"] if f.get("geometry")]
-    for s in stations:
-        for f in feats:
-            if point_in_geom(s["lon"], s["lat"], f["geometry"]):
-                p = f["properties"]
-                key = f["id"]
-                if key not in [z["id"] for z in zones]:
-                    zones.append({
-                        "id": key, "name": p["name"], "center": p["center"], "centerId": p["center_id"],
-                        "danger": p["danger"], "level": p["danger_level"], "color": p["color"],
-                        "link": p["link"], "advice": p.get("travel_advice"), "offSeason": p.get("off_season"),
-                        "warning": (p.get("warning") or {}).get("product"),
-                        "start": p.get("start_date"), "end": p.get("end_date"),
-                    })
-                station_zone[s["id"]] = key
-                break
+    for f in data["features"]:
+        g = f.get("geometry")
+        if not g:
+            continue
+        rings = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]
+        xs = [x for poly in rings for x, _ in poly[0]]
+        ys = [y for poly in rings for _, y in poly[0]]
+        if max(xs) < lo_x or min(xs) > hi_x or max(ys) < lo_y or min(ys) > hi_y:
+            continue
+        p = f["properties"]
+        zones.append({
+            "id": f["id"], "name": p["name"], "center": p["center"], "centerId": p["center_id"],
+            "danger": p["danger"], "level": p["danger_level"], "color": p["color"],
+            "link": p["link"], "advice": p.get("travel_advice"), "offSeason": p.get("off_season"),
+            "warning": (p.get("warning") or {}).get("product"),
+            "start": p.get("start_date"), "end": p.get("end_date"),
+            "geom": simplify_geom(g),
+        })
+        for s in stations:
+            if s["id"] not in station_zone and point_in_geom(s["lon"], s["lat"], g):
+                station_zone[s["id"]] = f["id"]
     return zones, station_zone
 
 
@@ -262,19 +289,77 @@ def fetch_alerts(stations):
     return out
 
 
+# ---------------------------------------------------------------- forecast discussions
+KEY_HEAD_RE = re.compile(r"(?:\.KEY MESSAGES\.\.\.|KEY MESSAGES:)")
+DISC_RE = re.compile(r"\.(?:DISCUSSION|SYNOPSIS|SHORT TERM)[^.]*?\.\.\.\s*(.*?)(?:\n\s*\n|&&)", re.S)
+
+
+def clean(t):
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def parse_bullets(text):
+    """Read '- bullet' lines (with indented continuations) until the first plain paragraph."""
+    bullets = []
+    for line in text.splitlines():
+        if line.strip() in ("", ):
+            continue
+        if line.strip() == "&&":
+            break
+        if line.lstrip().startswith("- "):
+            bullets.append(line.lstrip()[2:])
+        elif line.startswith(" ") and bullets:
+            bullets[-1] += " " + line.strip()
+        else:
+            break
+    return [clean(b) for b in bullets if clean(b)]
+
+
+def fetch_discussion(wfo):
+    lst = get_json(f"{NWS}/products/types/AFD/locations/{wfo}")
+    if not lst or not lst.get("@graph"):
+        return None
+    prod = get_json(f"{NWS}/products/{lst['@graph'][0]['id']}")
+    if not prod:
+        return None
+    text = prod["productText"]
+    m = KEY_HEAD_RE.search(text)
+    bullets = parse_bullets(text[m.end():]) if m else []
+    summary = None
+    if not bullets:
+        d = DISC_RE.search(text)
+        if d:
+            summary = clean(d.group(1))
+            if len(summary) > 700:
+                summary = summary[:700].rsplit(". ", 1)[0] + "."
+    return {"wfo": wfo, "office": WFO_NAMES.get(wfo, wfo), "issued": prod.get("issuanceTime"),
+            "bullets": bullets[:5], "summary": summary}
+
+
+def fetch_discussions(stations):
+    counts = {}
+    for s in stations:
+        counts[s["wfo"]] = counts.get(s["wfo"], 0) + 1
+    order = sorted(counts, key=lambda w: -counts[w])
+    with ThreadPoolExecutor(WORKERS) as ex:
+        res = list(ex.map(fetch_discussion, order))
+    return [r for r in res if r]
+
+
 # ---------------------------------------------------------------- main
 def main():
     t0 = time.time()
     cfg = json.loads(STATIONS.read_text(encoding="utf-8"))
     stations = cfg["stations"]
 
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(5) as ex:
         f_snotel = ex.submit(fetch_snotel, stations)
         f_fc = ex.submit(fetch_forecasts, stations)
         f_avy = ex.submit(fetch_avalanche, stations)
         f_alerts = ex.submit(fetch_alerts, stations)
-        snotel, forecasts, (zones, station_zone), alerts = (
-            f_snotel.result(), f_fc.result(), f_avy.result(), f_alerts.result())
+        f_disc = ex.submit(fetch_discussions, stations)
+        snotel, forecasts, (zones, station_zone), alerts, discussions = (
+            f_snotel.result(), f_fc.result(), f_avy.result(), f_alerts.result(), f_disc.result())
 
     out = {
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -283,10 +368,11 @@ def main():
         "avyZones": zones,
         "avyByStation": station_zone,
         "alerts": alerts,
+        "discussions": discussions,
     }
     OUT.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     print(f"snotel {len(snotel)}  grids {len(forecasts)}  avy zones {len(zones)}  alerts {len(alerts)}"
-          f"  -> {OUT.name} {OUT.stat().st_size // 1024} KB in {time.time() - t0:.0f}s")
+          f"  discussions {len(discussions)}  -> {OUT.name} {OUT.stat().st_size // 1024} KB in {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

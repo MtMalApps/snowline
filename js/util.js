@@ -76,7 +76,9 @@ export const store = {
 // ---------- View Transitions wrapper (falls back gracefully) ----------
 export function transition(fn) {
   if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return fn();
-  return document.startViewTransition(fn);
+  const t = document.startViewTransition(fn);
+  t.ready.catch(() => {}); t.finished.catch(() => {});   // aborted transitions (e.g. on resize) are harmless
+  return t;
 }
 
 // Season labels: NRCS "water year 2027" = the winter of 2026–27.

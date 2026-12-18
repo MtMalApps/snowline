@@ -5,9 +5,9 @@ It's a static web app with no server or build step, and it can be installed on a
 
 ## What's in it
 
-- **Overview**: 177 SNOTEL stations in 18 mountain areas. Each card shows snow depth, recent change,
-  snow water equivalent (SWE) and % of median, 7-day forecast snowfall, avalanche danger and NWS alerts.
-  You can switch between cards, a sortable table and a map, and star stations as favorites.
+- **Overview**: a written briefing (headline, avalanche and alert summary, NWS forecasters' key messages) beside a
+  hillshade map. Areas are shaded by forecast snow, % of median, or avalanche danger (real zone outlines).
+  The area table expands to each area's stations; all 177 stations are also in a sortable table.
 - **Station page**: current numbers, rank for the date, median peak, pace versus median, the 6-hour NWS
   snowfall forecast plus a daily table, the avalanche rating, the season curve with median, the typical
   range and up to 4 comparison winters, and "this date, every year" bars.
