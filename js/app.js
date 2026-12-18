@@ -231,7 +231,7 @@ function renderOverview() {
           ${Object.entries(MAP_METRICS).map(([k, m]) => html`<button type="button" data-metric="${k}" aria-pressed="${state.mapMetric === k}">${m.label}</button>`)}
         </div>
         <div class="map-lyr" role="group" aria-label="Show on map">
-          ${LAYERS.map(([k, l]) => html`<button type="button" data-layer="${k}" aria-pressed="${state.layers[k]}"><svg viewBox="0 0 10 10" aria-hidden="true">${raw(MARK_SVG[k]("currentColor", "currentColor"))}</svg>${l}</button>`)}
+          ${LAYERS.map(([k, l]) => html`<button type="button" data-layer="${k}" aria-pressed="${state.layers[k]}">${raw(markIcon(k))}${l}</button>`)}
         </div>
       </div>
       <div class="map-legend" id="legend"></div>
@@ -324,7 +324,7 @@ function renderAreas() {
       <td>${inch(x.sn.depth)}</td><td></td><td class="strong">${inch(x.fc?.s72)}</td>
       <td>${pctCell(x.pct, "Snowpack (SWE) vs. median")}</td><td>${avyCell(x.zone)}</td></tr>`;
   };
-  const sub = (label, note) => html`<tr class="sub-h"><td colspan="6">${label}${note ? html` <span class="muted">· ${note}</span>` : ""}</td></tr>`;
+  const sub = (kind, label, n, note) => html`<tr class="sub-h sub-${kind}"><td colspan="6"><span class="sub-t">${raw(markIcon(kind, 12))}${label}<span class="sub-n">${n}</span></span>${note ? html`<span class="sub-note">${note}</span>` : ""}</td></tr>`;
   const head = html`<thead><tr><th class="l" scope="col">Area</th><th scope="col" title="Towns: observed. Passes, ski areas: modeled. SNOTEL: measured.">On ground</th>
     <th scope="col">Town 72 h</th><th scope="col">Mtn 72 h</th><th scope="col" title="SNOTEL: snowpack vs. median. Towns: snowfall since Oct 1 vs. normal.">Season</th><th scope="col">Avy</th></tr></thead>`;
   const everything = [...state.data.places, ...state.data.stations];
@@ -350,9 +350,9 @@ function renderAreas() {
             <td>${a.avy ? html`<span class="dsq" style="--dc:${DANGER_COLORS[a.avy]}" title="${DANGER_NAMES[a.avy]}"></span>${a.avy}` : dash}</td>
           </tr>
           ${open ? html`
-            ${a.towns.length ? html`${sub("Towns", "observed snow on the ground; season = snowfall since Oct 1 vs. normal")}${[...a.towns].sort(byS72).map(row)}` : ""}
-            ${a.peaks.length ? html`${sub("Passes & ski areas", "~ = NOAA modeled snow depth")}${[...a.peaks].sort(byS72).map(row)}` : ""}
-            ${sub("SNOTEL", "season = snowpack vs. median")}${[...a.stations].sort(byS72).map(row)}` : ""}
+            ${a.towns.length ? html`${sub("town", "Towns", a.towns.length, "Observed snow on the ground · Season = snowfall since Oct 1 vs. normal")}${[...a.towns].sort(byS72).map(row)}` : ""}
+            ${a.peaks.length ? html`${sub("peak", "Passes & ski areas", a.peaks.length, "~ = NOAA modeled snow depth")}${[...a.peaks].sort(byS72).map(row)}` : ""}
+            ${sub("snotel", "SNOTEL stations", a.stations.length, "Measured snowpack · Season = snow water vs. median")}${[...a.stations].sort(byS72).map(row)}` : ""}
         </tbody>`;
       })}
     </table>
@@ -464,11 +464,21 @@ async function loadSnowLegend() {
 }
 
 // map marker shapes: towns square, passes & ski areas triangle, SNOTEL circle
-const MARK_SVG = {
-  town: (f, k) => `<rect x="1.5" y="1.5" width="7" height="7" fill="${f}" stroke="${k}" stroke-width="1.3"/>`,
-  peak: (f, k) => `<path d="M5 1.2 9.2 8.8H.8Z" fill="${f}" stroke="${k}" stroke-width="1.3" stroke-linejoin="round"/>`,
-  snotel: (f, k) => `<circle cx="5" cy="5" r="3.8" fill="${f}" stroke="${k}" stroke-width="1.3"/>`,
+// Marker identity: shape AND color say what a point is. Towns: dark square. Passes & ski areas:
+// orange triangle. SNOTEL: small white circle. In value modes the fill shows the value and the
+// thick colored outline keeps the type readable.
+const KIND_COLOR = {
+  town: () => isDark() ? "#f2f4f7" : "#1d2733",
+  peak: () => "#e8641f",
+  snotel: () => isDark() ? "#8b939c" : "#ffffff",
 };
+const MARK_SIZE = { town: [13, 15, 18], peak: [15, 17, 20], snotel: [8, 10, 12] };   // px at zoom <7, <8, 8+
+const MARK_SVG = {
+  town: (f, k, w = 1.6) => `<rect x="1.3" y="1.3" width="7.4" height="7.4" rx="0.6" fill="${f}" stroke="${k}" stroke-width="${w}"/>`,
+  peak: (f, k, w = 1.6) => `<path d="M5 0.9 9.4 8.9H.6Z" fill="${f}" stroke="${k}" stroke-width="${w}" stroke-linejoin="round"/>`,
+  snotel: (f, k, w = 1.3) => `<circle cx="5" cy="5" r="3.9" fill="${f}" stroke="${k}" stroke-width="${w}"/>`,
+};
+const markIcon = (kind, px = 11) => `<svg viewBox="0 0 10 10" width="${px}" height="${px}" aria-hidden="true">${MARK_SVG[kind](KIND_COLOR[kind](), kind === "snotel" ? (isDark() ? "#9aa3ad" : "#1d2733") : KIND_COLOR[kind]())}</svg>`;
 
 const POP_BAR_MAX_IN = 12;   // popup mini-bars: full height = 12" in a day
 function popupHtml(x) {
@@ -545,10 +555,13 @@ function drawMapLayers() {
     const kind = layerOf(x);
     const v = x.kind ? met.place(x) : met.station(x);
     const inSel = !sel || x.area === sel;
-    const fill = depthMode ? "#ffffff" : v == null ? "none" : met.color(v);
-    const size = Math.round((z < 7 ? (kind === "snotel" ? 8 : 11) : z < 8 ? (kind === "snotel" ? 10 : 13) : 15) * (inSel ? 1 : 0.75));
+    const kc = KIND_COLOR[kind]();
+    let fill, stroke, w;
+    if (depthMode) { fill = kc; stroke = kind === "peak" ? "#ffffff" : kind === "town" ? (isDark() ? "#1d2733" : "#ffffff") : ink; w = kind === "snotel" ? 1.3 : 1.2; }
+    else { fill = v == null ? (kind === "snotel" ? "none" : "#ffffff") : met.color(v); stroke = kind === "snotel" ? ink : kc; w = kind === "snotel" ? 1.3 : 2.2; }
+    const size = Math.round(MARK_SIZE[kind][z < 7 ? 0 : z < 8 ? 1 : 2] * (inSel ? 1 : 0.75));
     const icon = L.divIcon({ className: `mk mk-${kind}${inSel ? "" : " dim"}`, iconSize: [size, size],
-      html: `<svg viewBox="0 0 10 10" width="${size}" height="${size}">${MARK_SVG[kind](fill, ink)}</svg>` });
+      html: `<svg viewBox="0 0 10 10" width="${size}" height="${size}">${MARK_SVG[kind](fill, stroke, w)}</svg>` });
     const mk = L.marker([x.lat, x.lon], { icon, keyboard: false, riseOnHover: true, zIndexOffset: kind === "town" ? 200 : kind === "peak" ? 100 : 0 }).addTo(layers);
     const label = `${x.name} ${met.fmtv(v)}${x.kind && !x.ob && depthMode && v != null ? " (model)" : ""}`;
     if (sel && inSel) mk.bindTooltip(label, { permanent: true, direction: "right", offset: [size / 2, 0], className: "st-label" });
