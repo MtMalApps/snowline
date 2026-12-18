@@ -27,8 +27,8 @@ It's a static web app with no server or build step, and it can be installed on a
 index.html, css/app.css, js/*.js   the app
 sw.js, manifest.webmanifest        offline support and install
 data/stations.json                 station list and groupings (scripts/build_stations.py)
-data/current.json                  overview data, rebuilt hourly (scripts/build_data.py)
-.github/workflows/update-data.yml  hourly rebuild on GitHub
+data/current.json                  overview data, built hourly by the action (not committed)
+.github/workflows/update-data.yml  hourly build + deploy to GitHub Pages
 ```
 
 ## Run locally
@@ -45,9 +45,11 @@ Then open http://localhost:8765.
 Edit `AREAS` at the top of `scripts/build_stations.py`, then run it. It looks up each station's NWS grid point
 and prints any MT/ID stations that aren't assigned to an area.
 
-## Host it (free)
+## Hosting (GitHub Pages)
 
-1. Push this folder to a GitHub repository.
-2. In the repository settings, enable **Pages** (deploy from the `main` branch, root folder).
-3. The **Update snow data** action then rebuilds `data/current.json` every hour.
-   Use **Actions → Update snow data → Run workflow** to refresh it by hand.
+Live at https://mtmalapps.github.io/snowline/
+
+The **Build and deploy** action (`.github/workflows/update-data.yml`) runs every hour, on every push to `main`,
+and on demand (**Actions → Build and deploy → Run workflow**). It builds `data/current.json` and publishes the site.
+The data file is not committed (it's in `.gitignore`), so the repository only holds code changes.
+For local testing, run `python scripts/build_data.py` to make your own copy.
