@@ -178,11 +178,15 @@ export function seasonChart(container, opts) {
   });
 }
 
+export const ensoLabel = (e) => e.phase === "neutral" ? "Neutral"
+  : `${e.strength[0].toUpperCase()}${e.strength.slice(1)} ${e.phase === "nino" ? "El Niño" : "La Niña"}`;
+
 // ============================================================ year bars (value on this date, every year)
 // opts: { bars:[{key,label,value,color?,current?}], ref:{value,label}, onToggle(key) }
 export function yearBars(container, opts) {
   frame(container, (W, tip) => {
-    const H = 170, m = { t: 12, r: 8, b: 24, l: 34 };
+    const hasEnso = opts.bars.some((b) => b.enso);
+    const H = hasEnso ? 184 : 170, m = { t: 12, r: 8, b: hasEnso ? 36 : 24, l: 34 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
     const n = opts.bars.length;
     const { max, ticks } = niceTicks(Math.max(1, ...opts.bars.map((b) => b.value ?? 0), opts.ref?.value ?? 0) * 1.05);
@@ -201,6 +205,10 @@ export function yearBars(container, opts) {
         svgEl("text", { x: x + bw / 2, y: H - 7, class: `tick${b.current ? " strong" : ""}`, "text-anchor": "middle" }, svg)
           .textContent = b.short;
       }
+      if (b.enso && b.enso.phase !== "neutral") {
+        svgEl("rect", { x, y: m.t + ih + 4, width: bw, height: 6, rx: 1,
+          class: `enso ${b.enso.phase} ${b.enso.strength.replace(" ", "-")}${b.enso.partial ? " partial" : ""}` }, svg);
+      }
       if (b.value == null) return;
       const y = Y(b.value), h = Math.max(0, m.t + ih - y);
       const r = Math.min(3, bw / 2, h);
@@ -213,6 +221,8 @@ export function yearBars(container, opts) {
       const show = () => showTip(tip, container, x + bw / 2, m.t, [
         { color: b.current ? "var(--s1)" : b.color || "var(--bar)", value: `${fmt(b.value, 1)}″`, label: b.current ? "This winter" : "on this date" },
         ...(opts.ref ? [{ color: "var(--ink-2)", value: `${fmt(opts.ref.value, 1)}″`, label: opts.ref.label }] : []),
+        ...(b.enso ? [{ color: b.enso.phase === "nino" ? "var(--nino)" : b.enso.phase === "nina" ? "var(--nina)" : null,
+          value: ensoLabel(b.enso), label: `ONI ${b.enso.oni > 0 ? "+" : ""}${b.enso.oni.toFixed(1)}${b.enso.partial ? ` (${b.enso.partial}, so far)` : ""}` }] : []),
       ], `${b.label}${b.current ? "" : b.color ? " · tap to remove" : " · tap to compare"}`);
       hitR.addEventListener("pointerenter", show);
       hitR.addEventListener("focus", show);

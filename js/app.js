@@ -2,7 +2,7 @@
 import { html, raw, esc, $, $$, fmt, fmtIn, signed, ordinal, fmtDate, dow, ago, store, transition,
   wyLabel, wyIndex, WY_DAYS, seasonLabel, seasonShort } from "./util.js";
 import { loadOverview, loadHistory, loadGrid, favorites, nrcsReportUrl, nwsPointUrl, nwsWinterUrl, nwsDiscussionUrl } from "./data.js";
-import { seasonChart, yearBars, forecastBars } from "./charts.js";
+import { seasonChart, yearBars, forecastBars, ensoLabel } from "./charts.js";
 
 // ---------------------------------------------------------------- constants
 const COMPARE_COLORS = ["var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)"];
@@ -321,6 +321,8 @@ async function initMap() {
   map.getPane("labels").style.pointerEvents = "none";
   state.mapLayers = L.layerGroup().addTo(map);
   map.on("zoomend", drawMapLayers);
+  map.on("popupopen", () => $(".mapcol")?.classList.add("pop-open"));
+  map.on("popupclose", () => $(".mapcol")?.classList.remove("pop-open"));
   setMapTiles();
   const pts = state.data.stations.map((s) => [s.lat, s.lon]);
   const sel = state.areas.find((a) => a.id === state.selArea);
@@ -355,6 +357,26 @@ function hull(points) {
   for (const p of pts) { while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), p) <= 0) lower.pop(); lower.push(p); }
   for (const p of pts.reverse()) { while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), p) <= 0) upper.pop(); upper.push(p); }
   return [...lower.slice(0, -1), ...upper.slice(0, -1)].map(([x, y]) => [y, x]);
+}
+
+const POP_BAR_MAX_IN = 12;   // popup mini-bars: full height = 12" in a day
+function popupHtml(s) {
+  const days = s.fc?.days || [];
+  return html`<div class="pop"><h3>${s.name}</h3>
+    <div class="r">${s.elev.toLocaleString()} ft · ${areaName(s.area)}</div>
+    <div class="pop-now">Depth <b>${s.sn.depth ?? "—"}″</b> · SWE <b>${fmtIn(s.sn.swe)}</b> · ${s.pct != null ? html`<b>${s.pct}%</b> of median` : "no median"}
+      ${s.zone?.level > 0 ? html`<br>Avalanche <span class="dsq" style="--dc:${DANGER_COLORS[s.zone.level]}"></span><b>${DANGER_NAMES[s.zone.level]}</b> · ${s.zone.name}` : ""}</div>
+    ${days.length ? html`<table class="pop-fc" aria-label="7-day forecast">
+      <thead><tr><th></th>${days.map((d, i) => html`<th scope="col">${i === 0 ? "Today" : dow(d.date)}</th>`)}</tr></thead>
+      <tbody>
+        <tr class="bars"><th></th>${days.map((d) => html`<td><i style="height:${d.snow ? Math.max(8, Math.min(100, d.snow / POP_BAR_MAX_IN * 100)) : 0}%"></i></td>`)}</tr>
+        <tr><th scope="row">Snow″</th>${days.map((d) => html`<td class="sn">${d.snow == null ? "—" : d.snow < 0.1 ? "0" : fmt(d.snow, d.snow < 10 ? 1 : 0)}</td>`)}</tr>
+        <tr><th scope="row">Hi/lo °F</th>${days.map((d) => html`<td>${d.hi == null ? "—" : `${d.hi}/${d.lo}`}</td>`)}</tr>
+        <tr><th scope="row">Snow lvl</th>${days.map((d) => html`<td>${d.lvl == null ? "—" : d.lvl < 1000 ? "<1k" : `${(d.lvl / 1000).toFixed(1)}k`}</td>`)}</tr>
+        <tr><th scope="row">Gust mph</th>${days.map((d) => html`<td>${d.gust ?? "—"}</td>`)}</tr>
+      </tbody></table>
+      <div class="r small">72 h <b>${fc72(s)}</b> · 7 days <b>${fmtIn(s.fc?.s7, 0)}</b> · NWS grid ${s.fc?.elevFt ? `${s.fc.elevFt.toLocaleString()} ft` : ""}</div>` : html`<div class="r">No forecast available.</div>`}
+    <a class="go" href="#/s/${encodeURIComponent(s.id)}">Station details, history and 6-hour forecast →</a></div>`.s;
 }
 
 function drawMapLayers() {
@@ -398,13 +420,7 @@ function drawMapLayers() {
       fillOpacity: v == null ? 0 : inSel ? 1 : 0.4 }).addTo(layers);
     if (sel && inSel) mk.bindTooltip(`${s.name} ${met.fmtv(v)}`, { permanent: true, direction: "right", offset: [6, 0], className: "st-label" });
     else mk.bindTooltip(`${s.name} · ${met.fmtv(v)}`, { direction: "top", offset: [0, -4] });
-    mk.bindPopup(html`<div class="pop"><h3>${s.name}</h3>
-      <div class="r">${s.elev.toLocaleString()} ft · ${areaName(s.area)}</div>
-      <table><tr><td>Depth</td><td>${s.sn.depth ?? "—"}″</td></tr>
-        <tr><td>Snowpack</td><td>${s.pct ?? "—"}% of median</td></tr>
-        <tr><td>Forecast</td><td>${fmtIn(s.fc?.s72, 0)} 72 h · ${fmtIn(s.fc?.s7, 0)} 7 d</td></tr>
-        ${s.zone?.level > 0 ? html`<tr><td>Avalanche</td><td>${DANGER_NAMES[s.zone.level]}</td></tr>` : ""}</table>
-      <a class="go" href="#/s/${encodeURIComponent(s.id)}">Station details →</a></div>`.s);
+    mk.bindPopup(() => popupHtml(s), { maxWidth: 360, minWidth: 280, autoPanPaddingTopLeft: [10, 60], autoPanPaddingBottomRight: [10, 20] });
   }
   $("#legend").innerHTML = html`<span class="lg-t">${met.label}</span>${met.legend().map(([l, c]) => html`<span class="row"><i style="--c:${c}"></i>${l}</span>`)}`.s;
 }
@@ -564,7 +580,10 @@ async function renderStation(id) {
     <section class="panel" aria-labelledby="h-years">
       <div class="panel-head"><h2 id="h-years">This date, every year</h2><span class="sub" id="years-sub"></span></div>
       <div id="years-chart"><div class="skeleton-chart" style="height:170px"></div></div>
-      <p class="note">Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median.</p>
+      <div class="enso-key" id="enso-key"></div>
+      <p class="enso-sum" id="enso-sum"></p>
+      <p class="note">Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median.
+        Strip under the bars: El Niño or La Niña from NOAA’s Oceanic Niño Index for that December–February (±0.5 °C or more; paler = weak).</p>
     </section>`.s;
 
   $("[data-fav]", view).addEventListener("click", (e) => {
@@ -713,13 +732,32 @@ function renderHistory(s, hist) {
   const bi = idx >= 0 ? idx : wyIndex(new Date().toISOString().slice(0, 10));
   const bars = Object.keys(hist.years).map(Number).sort().map((wy) => ({
     key: wy, label: seasonLabel(wy), short: seasonShort(wy), value: hist.years[wy][el]?.[bi] ?? null, current: wy === hist.currentWY, color: comps.includes(wy) ? colorOf(wy) : null,
+    enso: state.data.enso?.[wy] || null,
   })).filter((b) => b.value != null || b.current);
+  renderEnso(bars, hist, unitWord, bi);
   $("#years-sub").textContent = `${unitWord} on ${wyLabel(bi)} · ${bars.length} winters`;
   yearBars($("#years-chart"), {
     bars, ref: band.median[bi] != null ? { value: band.median[bi], label: "Median" } : null,
     aria: `${unitWord} on ${wyLabel(bi)} for each year`,
     onToggle: (wy) => toggleYear(s, wy, rerender),
   });
+}
+
+function renderEnso(bars, hist, unitWord, bi) {
+  const key = $("#enso-key"), sum = $("#enso-sum");
+  if (!key) return;
+  if (!bars.some((b) => b.enso)) { key.textContent = ""; sum.textContent = ""; return; }
+  key.innerHTML = html`<span><i style="--c:var(--nino)"></i>El Niño</span><span><i style="--c:var(--nina)"></i>La Niña</span>
+    <span class="muted">no strip = neutral</span>`.s;
+  const med = (arr) => { if (!arr.length) return null; const a = [...arr].sort((x, y) => x - y); const k = (a.length - 1) / 2; return (a[Math.floor(k)] + a[Math.ceil(k)]) / 2; };
+  const past = bars.filter((b) => !b.current && b.value != null && b.enso);
+  const by = (ph) => past.filter((b) => b.enso.phase === ph).map((b) => b.value);
+  const groups = [["nino", "El Niño"], ["neutral", "neutral"], ["nina", "La Niña"]].map(([ph, l]) => [l, med(by(ph)), by(ph).length]);
+  const cur = state.data.enso?.[hist.currentWY];
+  const d = state.metric === "swe" ? 1 : 0;
+  sum.innerHTML = html`Median ${unitWord} on ${wyLabel(bi)}:
+    ${groups.filter(([, v]) => v != null).map(([l, v, n], i) => html`${i ? " · " : ""}${l} winters <b>${fmt(v, d)}″</b> <span class="muted">(${n})</span>`)}.
+    ${cur ? html` This winter: <b>${ensoLabel(cur)}</b>${cur.partial ? html` <span class="muted">(ONI ${cur.oni > 0 ? "+" : ""}${cur.oni.toFixed(1)} for ${cur.partial}, so far)</span>` : ""}.` : ""}`.s;
 }
 
 function toggleYear(s, wy, rerender) {

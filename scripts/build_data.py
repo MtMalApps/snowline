@@ -21,6 +21,7 @@ from pathlib import Path
 AWDB = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1"
 NWS = "https://api.weather.gov"
 AVY_MAP = "https://api.avalanche.org/v2/public/products/map-layer"
+ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"   # NOAA Oceanic Nino Index
 USER_AGENT = "snow-dashboard (personal, non-commercial)"
 ROOT = Path(__file__).resolve().parent.parent
 STATIONS = ROOT / "data" / "stations.json"
@@ -346,18 +347,59 @@ def fetch_discussions(stations):
     return [r for r in res if r]
 
 
+# ---------------------------------------------------------------- El Nino / La Nina
+def enso_strength(v):
+    a = abs(v)
+    return "very strong" if a >= 2.0 else "strong" if a >= 1.5 else "moderate" if a >= 1.0 else "weak"
+
+
+def fetch_enso():
+    """Winter phase from NOAA's ONI: DJF value >= +0.5 El Nino, <= -0.5 La Nina.
+    Keyed by water year (DJF of Jan 2026 -> winter 2025-26 -> 2026). The current winter uses
+    the latest 3-month value until DJF is published."""
+    try:
+        req = urllib.request.Request(ONI_URL, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            text = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        print(f"  FAILED {ONI_URL}: {e}")
+        return {}
+    rows = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) == 4:
+            rows.append((parts[0], int(parts[1]), float(parts[3])))
+    out = {}
+    for seas, yr, anom in rows:
+        if seas == "DJF":
+            out[yr] = anom
+    res = {}
+    for wy, v in out.items():
+        phase = "nino" if v >= 0.5 else "nina" if v <= -0.5 else "neutral"
+        res[str(wy)] = {"oni": v, "phase": phase, "strength": enso_strength(v) if phase != "neutral" else None}
+    today = date.today()
+    cur_wy = today.year + 1 if today.month >= 10 else today.year
+    if str(cur_wy) not in res and rows:
+        seas, yr, v = rows[-1]
+        phase = "nino" if v >= 0.5 else "nina" if v <= -0.5 else "neutral"
+        res[str(cur_wy)] = {"oni": v, "phase": phase, "strength": enso_strength(v) if phase != "neutral" else None,
+                            "partial": f"{seas} {yr}"}
+    return res
+
+
 # ---------------------------------------------------------------- main
 def main():
     t0 = time.time()
     cfg = json.loads(STATIONS.read_text(encoding="utf-8"))
     stations = cfg["stations"]
 
-    with ThreadPoolExecutor(5) as ex:
+    with ThreadPoolExecutor(6) as ex:
         f_snotel = ex.submit(fetch_snotel, stations)
         f_fc = ex.submit(fetch_forecasts, stations)
         f_avy = ex.submit(fetch_avalanche, stations)
         f_alerts = ex.submit(fetch_alerts, stations)
         f_disc = ex.submit(fetch_discussions, stations)
+        f_enso = ex.submit(fetch_enso)
         snotel, forecasts, (zones, station_zone), alerts, discussions = (
             f_snotel.result(), f_fc.result(), f_avy.result(), f_alerts.result(), f_disc.result())
 
@@ -369,7 +411,9 @@ def main():
         "avyByStation": station_zone,
         "alerts": alerts,
         "discussions": discussions,
+        "enso": f_enso.result(),
     }
+    print(f"enso winters {len(out['enso'])}")
     OUT.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     print(f"snotel {len(snotel)}  grids {len(forecasts)}  avy zones {len(zones)}  alerts {len(alerts)}"
           f"  discussions {len(discussions)}  -> {OUT.name} {OUT.stat().st_size // 1024} KB in {time.time() - t0:.0f}s")

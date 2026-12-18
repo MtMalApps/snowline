@@ -26,7 +26,7 @@ export async function loadOverview() {
     const alerts = cur.alerts.filter((a) => a.zones.includes(s.zone));
     return { ...s, sn, fc, zone, alerts, pct: sn.sweMed ? Math.round((sn.swe / sn.sweMed) * 100) : null };
   });
-  return { areas: cfg.areas, stations, alerts: cur.alerts, zones: cur.avyZones, discussions: cur.discussions || [], generated: cur.generated };
+  return { areas: cfg.areas, stations, alerts: cur.alerts, zones: cur.avyZones, discussions: cur.discussions || [], enso: cur.enso || {}, generated: cur.generated };
 }
 
 // ---------- favorites ----------
