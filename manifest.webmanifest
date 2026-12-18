@@ -1,0 +1,15 @@
+{
+  "name": "Snowline — Montana & Idaho snow",
+  "short_name": "Snowline",
+  "description": "Snowpack, snowfall forecasts and avalanche danger for western Montana and Idaho.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0d1014",
+  "theme_color": "#1757ac",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
