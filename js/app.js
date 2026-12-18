@@ -325,7 +325,7 @@ function renderAreas() {
       <td>${inch(x.sn.depth)}</td><td></td><td class="strong">${inch(x.fc?.s72)}</td>
       <td>${pctCell(x.pct, "Snowpack (SWE) vs. median")}</td><td>${avyCell(x.zone)}</td></tr>`;
   };
-  const sub = (kind, label, n, note) => html`<tr class="sub-h sub-${kind}"><td colspan="6"><span class="sub-t">${raw(markIcon(kind, 12))}${label}<span class="sub-n">${n}</span></span>${note ? html`<span class="sub-note">${note}</span>` : ""}</td></tr>`;
+  const sub = (kind, label, n, note) => html`<tr class="sub-h sub-${kind}"><td colspan="6"><div class="sub-in"><span class="sub-t">${raw(markIcon(kind, 11))}${label}<span class="sub-n">${n}</span></span>${note ? html`<span class="sub-note">${note}</span>` : ""}</div></td></tr>`;
   const head = html`<thead><tr><th class="l" scope="col">Area</th><th scope="col" title="Towns: observed. Passes, ski areas: modeled. SNOTEL: measured.">On ground</th>
     <th scope="col">Town 72 h</th><th scope="col">Mtn 72 h</th><th scope="col" title="SNOTEL: snowpack vs. median. Towns: snowfall since Oct 1 vs. normal.">Season</th><th scope="col">Avy</th></tr></thead>`;
   const everything = [...state.data.places, ...state.data.stations];
@@ -353,7 +353,7 @@ function renderAreas() {
           ${open ? html`
             ${a.towns.length ? html`${sub("town", "Towns", a.towns.length, "Observed snow on the ground · Season = snowfall since Oct 1 vs. normal")}${[...a.towns].sort(byS72).map(row)}` : ""}
             ${a.peaks.length ? html`${sub("peak", "Passes & ski areas", a.peaks.length, "~ = NOAA modeled snow depth")}${[...a.peaks].sort(byS72).map(row)}` : ""}
-            ${sub("snotel", "SNOTEL stations", a.stations.length, "Measured snowpack · Season = snow water vs. median")}${[...a.stations].sort(byS72).map(row)}` : ""}
+            ${sub("snotel", "SNOTEL sites", a.stations.length, "Measured snowpack · Season = snow water vs. median")}${[...a.stations].sort(byS72).map(row)}` : ""}
         </tbody>`;
       })}
     </table>
