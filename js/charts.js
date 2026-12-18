@@ -221,7 +221,7 @@ export function yearBars(container, opts) {
       const hitR = svgEl("rect", { x: m.l + i * slot, y: m.t, width: slot, height: ih, fill: "transparent",
         tabindex: canToggle ? 0 : -1, role: canToggle ? "button" : "img", class: "bar-hit",
         "aria-label": `${b.label}: ${fmt(b.value, 1)} inches${b.enso ? `, ${ensoLabel(b.enso)}` : ""}.${canToggle ? ` ${b.color ? "Remove from" : "Add to"} comparison` : ""}` }, svg);
-      const phaseColor = ph === "nino" ? "var(--nino)" : ph === "nina" ? "var(--nina)" : "var(--bar)";
+      const phaseColor = ph === "nino" ? "var(--nino)" : ph === "nina" ? "var(--nina)" : ph === "neutral" ? "var(--neutral)" : "var(--bar)";
       const show = () => showTip(tip, container, x + bw / 2, m.t, [
         { color: enso ? phaseColor : b.current ? "var(--s1)" : b.color || "var(--bar)", value: `${fmt(b.value, 1)}″`, label: b.current ? "This winter" : "on this date" },
         ...(!enso && opts.ref ? [{ color: "var(--ink-2)", value: `${fmt(opts.ref.value, 1)}″`, label: opts.ref.label }] : []),

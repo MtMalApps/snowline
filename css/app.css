@@ -49,6 +49,7 @@
     /* ENSO: warm El Nino, cool La Nina (conventional) */
     --nino: light-dark(#d4483a, #ef6a5b);
     --nina: light-dark(#2f6fb8, #6aa6e8);
+    --neutral: light-dark(#5b6169, #e3e6ea);   /* ENSO-neutral winters: unlike any pale red or blue */
 
     --warn-bg:   light-dark(#fbf1d9, #2a2313);
     --warn-ink:  light-dark(#7a4b00, #f0c565);
@@ -414,14 +415,15 @@
   /* year bars, El Niño / La Niña highlight */
   .chart .bar.ph-nino { fill: var(--nino); }
   .chart .bar.ph-nina { fill: var(--nina); }
-  .chart .bar.ph-neutral, .chart .bar.ph-none { fill: var(--bar); }
+  .chart .bar.ph-neutral { fill: var(--neutral); }
+  .chart .bar.ph-none { fill: var(--bar); }
   .chart .bar.weak { fill-opacity: .45; }
   .chart .bar.moderate { fill-opacity: .72; }
   .chart .bar.now { stroke: var(--ink); stroke-width: 2; paint-order: stroke; }
   .chart .ref-line.ph-nino { stroke: var(--nino); }
   .chart .ref-line.ph-nina { stroke: var(--nina); }
-  .chart .ref-line.ph-neutral { stroke: var(--ink-2); }
-  .ph-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-inline-end: 4px; vertical-align: -0.5px; background: var(--bar); }
+  .chart .ref-line.ph-neutral { stroke: var(--neutral); }
+  .ph-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-inline-end: 4px; vertical-align: -0.5px; background: var(--neutral); }
   .ph-dot.ph-nino { background: var(--nino); }
   .ph-dot.ph-nina { background: var(--nina); }
   .enso-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-2); margin-top: 6px; align-items: center; }

@@ -1,5 +1,5 @@
 // Service worker: app shell cache-first, data network-first (falls back to last copy offline).
-const VERSION = "snowline-v9";
+const VERSION = "snowline-v11";
 const SHELL = [
   "./", "index.html", "css/app.css", "js/app.js", "js/data.js", "js/charts.js", "js/util.js",
   "manifest.webmanifest", "icons/icon.svg", "data/stations.json", "data/places.json",

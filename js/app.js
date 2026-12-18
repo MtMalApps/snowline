@@ -1050,7 +1050,7 @@ function renderHistory(s, hist) {
   const hl = state.yearsHl;
   const phaseRefs = renderEnso(bars, hist, unitWord, bi, hl);
   $("#years-note").textContent = hl === "enso"
-    ? "Bars colored by that winter’s El Niño / La Niña phase (NOAA Oceanic Niño Index, Dec–Feb, ±0.5 °C or more); paler = weak event. Dashed lines: median for each phase. This winter is outlined."
+    ? "Bars colored by that winter’s El Niño / La Niña phase (NOAA Oceanic Niño Index, Dec–Feb, ±0.5 °C or more); paler = weak event. Hover a bar for its strength. Dashed lines: median for each phase. This winter is outlined."
     : "Tap a winter to add it to (or remove it from) the season chart above. Dashed line: median for the date. Switch Highlight to color the bars by El Niño / La Niña.";
   $$("[data-hl]").forEach((b) => { b.setAttribute("aria-pressed", b.dataset.hl === hl); b.onclick = () => { state.yearsHl = b.dataset.hl; store.set("yearsHl", state.yearsHl); rerender(); }; });
   yearBars($("#years-chart"), {
@@ -1073,7 +1073,7 @@ function renderEnso(bars, hist, unitWord, bi, hl) {
   const cur = state.data.enso?.[hist.currentWY];
   const d = state.metric === "swe" ? 1 : 0;
   key.innerHTML = hl === "enso" ? html`<span><i style="--c:var(--nino)"></i>El Niño</span><span><i style="--c:var(--nina)"></i>La Niña</span>
-    <span><i style="--c:var(--bar)"></i>Neutral</span><span><i class="ln" style="--c:var(--ink-2)"></i>Phase medians</span><span><i class="outline"></i>This winter</span>`.s : "";
+    <span><i style="--c:var(--neutral)"></i>Neutral</span><span class="muted">paler = weak event</span><span><i class="ln" style="--c:var(--ink-2)"></i>Phase medians</span><span><i class="outline"></i>This winter</span>`.s : "";
   const word = unitWord.replace(" since Oct 1", " to date");
   sum.innerHTML = html`Median ${word} on ${wyLabel(bi)}:
     ${groups.filter((g) => g.v != null).map((g, i) => html`${i ? " · " : ""}${hl === "enso" ? html`<i class="ph-dot ph-${g.ph}"></i>` : ""}${g.l} winters <b>${fmt(g.v, d)}″</b> <span class="muted">(${g.n})</span>`)}.
